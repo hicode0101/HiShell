@@ -220,7 +220,8 @@ pub fn open_path(path: String) -> Result<(), String> {
     }
     #[cfg(all(unix, not(target_os = "macos")))]
     {
-        std::process::Command::new("xdg-open").arg(&path).spawn().map_err(|e| e.to_string())?;
+        // gio → kde-open → xdg-open 回退链，避免 Xfce 下 exo-open 弹系统报错框
+        crate::linux_open::open_path(p)?;
         Ok(())
     }
 }

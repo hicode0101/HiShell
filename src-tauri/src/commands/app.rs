@@ -9,6 +9,9 @@ pub fn app_info() -> Result<serde_json::Value, String> {
 }
 
 /// 用系统默认浏览器打开 http/https 链接
+///
+/// Linux 走 gio → kde-open → 常见浏览器探测 → xdg-open 兜底的静默回退链：
+/// xdg-open 在 Xfce 下转调 exo-open，默认浏览器配置损坏时会弹系统报错框。
 #[tauri::command]
 pub fn open_url(url: String) -> Result<(), String> {
     if !(url.starts_with("http://") || url.starts_with("https://")) {
@@ -27,7 +30,7 @@ pub fn open_url(url: String) -> Result<(), String> {
     }
     #[cfg(all(unix, not(target_os = "macos")))]
     {
-        std::process::Command::new("xdg-open").arg(&url).spawn().map_err(|e| format!("打开链接失败: {e}"))?;
+        crate::linux_open::open_url(&url)?;
     }
     Ok(())
 }
@@ -42,6 +45,6 @@ pub fn open_config_dir() -> Result<(), String> {
     #[cfg(target_os = "macos")]
     let result = std::process::Command::new("open").arg(&dir).spawn();
     #[cfg(all(unix, not(target_os = "macos")))]
-    let result = std::process::Command::new("xdg-open").arg(&dir).spawn();
+    let result = crate::linux_open::open_path(&dir);
     result.map(|_| ()).map_err(|e| format!("打开目录失败: {e}"))
 }

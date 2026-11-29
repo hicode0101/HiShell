@@ -3,6 +3,8 @@
 mod commands;
 mod error;
 mod known_hosts;
+#[cfg(target_os = "linux")]
+mod linux_open;
 mod logger;
 mod mcp;
 mod paths;

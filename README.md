@@ -6,11 +6,11 @@
 
 基于 **Tauri 2 + Rust + Vue 3 + xterm.js** 打造，对标 Xshell / Xftp / Tabby。
 
-[![Platform](https://img.shields.io/badge/platform-Windows%20%7C%20Linux%20%7C%20macOS-blue)](#-跨平台)
+[![Platform](https://img.shields.io/badge/platform-Windows%2010%2B%20%7C%20Linux%20%7C%20macOS-blue)](#-跨平台)
 [![Tauri](https://img.shields.io/badge/Tauri-2.0-24C8DB?logo=tauri&logoColor=white)](https://v2.tauri.app/)
 [![Vue](https://img.shields.io/badge/Vue-3-4FC08D?logo=vuedotjs&logoColor=white)](https://vuejs.org/)
 [![Rust](https://img.shields.io/badge/Rust-stable-DEA584?logo=rust&logoColor=white)](https://www.rust-lang.org/)
-[![Release](https://img.shields.io/badge/release-v1.0.2-005FB8)](../../releases)
+[![Version](https://img.shields.io/github/v/release/hicode0101/HiShell?label=version&color=blue)](https://github.com/hicode0101/HiShell/releases/latest)
 
 russh 真实连接、OS 钥匙串凭据、端口转发、SFTP 传输引擎
 （断点续传）、用户密钥库、本地终端 PTY、Xshell / Tabby 会话导入、GitHub Actions 多平台自动发布，
