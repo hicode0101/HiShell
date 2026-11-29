@@ -93,6 +93,7 @@ export default {
     disconnect: 'Disconnect',
     settings: 'Settings',
     quickConnectPlaceholder: 'Quick connect: ssh://user@host:port, press Enter',
+    quickConnectTip: 'Format: ssh://username@host:port\nUsername and port are optional (defaults: root / 22); a bare host address also works\nPress Enter to connect',
     parseError: 'Cannot parse address. Use ssh://user@host:port format',
   },
 

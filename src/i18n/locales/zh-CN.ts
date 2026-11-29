@@ -93,6 +93,7 @@ export default {
     disconnect: '断开连接',
     settings: '设置',
     quickConnectPlaceholder: '快速连接：ssh://用户名@主机:端口，回车连接',
+    quickConnectTip: '格式：ssh://用户名@主机:端口\n用户名、端口可省略（默认 root / 22），也可直接输入主机地址\n回车连接',
     parseError: '无法解析地址，请使用 ssh://user@host:port 格式',
   },
 

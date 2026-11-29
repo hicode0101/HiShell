@@ -106,7 +106,7 @@ function quickConnect() {
 
     <div class="tb-spacer" />
 
-    <div class="address-bar">
+    <div class="address-bar" :data-tip="t('toolbar.quickConnectTip')">
       <svg width="15" height="15" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" class="addr-lock">
         <rect x="5" y="9" width="10" height="7.5" rx="1.5" /><path d="M7.5 9V7a2.5 2.5 0 0 1 5 0v2" />
       </svg>
@@ -191,9 +191,51 @@ function quickConnect() {
   background: var(--bg-card);
   border: 1px solid var(--stroke-control);
   border-radius: var(--radius-sm);
+  position: relative;
 }
 .address-bar:focus-within {
   border-color: var(--accent);
+}
+/* 冒泡悬浮提示：深色气泡 + 上指小箭头，悬停约半秒后出现（避免扫过工具栏时闪烁），
+   移出立即消失；固定深色在浅/深主题下都可读，同 Fluent 深色 tooltip 惯例 */
+.address-bar::after,
+.address-bar::before {
+  position: absolute;
+  opacity: 0;
+  visibility: hidden;
+  pointer-events: none;
+  z-index: 1000;
+  transition: opacity 0.15s ease, visibility 0.15s ease;
+}
+.address-bar::after {
+  content: attr(data-tip);
+  top: calc(100% + 9px);
+  right: 0;
+  width: max-content;
+  max-width: 420px;
+  padding: 7px 11px;
+  border-radius: var(--radius-md);
+  background: #2b2b30;
+  color: #f2f2f2;
+  font-size: 12px;
+  line-height: 1.55;
+  white-space: pre-line;
+  box-shadow: 0 4px 12px rgba(0, 0, 0, 0.28);
+}
+.address-bar::before {
+  content: '';
+  top: calc(100% + 5px);
+  right: 18px;
+  width: 8px;
+  height: 8px;
+  background: #2b2b30;
+  transform: rotate(45deg);
+}
+.address-bar:hover::after,
+.address-bar:hover::before {
+  opacity: 1;
+  visibility: visible;
+  transition-delay: 0.45s;
 }
 .addr-lock {
   color: var(--text-tertiary);
