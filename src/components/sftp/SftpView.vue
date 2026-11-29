@@ -93,8 +93,8 @@ function onDividerDown() {
 
 /** 拖拽/右键传输请求：计算方向、检查目标端同名冲突后入队（tauri 走后端真实通道，浏览器为模拟） */
 async function onTransfer(req: TransferRequest) {
-  // 远程方向需要真实通道：断开时拦截并提示
-  if (req.from === 'remote' && props.tab.status !== 'connected') {
+  // 上传/下载都需要真实通道：断开时拦截并提示（否则无 sid 会落入浏览器模拟路径）
+  if (props.tab.status !== 'connected' || props.tab.sid === undefined) {
     toast(
       t(props.tab.status === 'disconnected' ? 'sftp.disconnectedToast' : 'sftp.notConnected'),
       'error',

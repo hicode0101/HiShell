@@ -145,7 +145,12 @@ export const useTransfersStore = defineStore('transfers', {
       total: number
       isDir: boolean
     }): Promise<string | undefined> {
-      if (isTauri && opts.sid !== undefined) {
+      if (isTauri) {
+        // 桌面模式必须有真实通道：无 sid 绝不落入浏览器模拟路径（否则假进度、假成功）
+        if (opts.sid === undefined) {
+          this.log(t('transfer.log.noChannel', { name: opts.name }), 'error')
+          return undefined
+        }
         await this.enqueueReal(opts.sid, {
           sid: opts.sid,
           direction: opts.direction,

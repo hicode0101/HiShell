@@ -43,6 +43,13 @@ const props = defineProps<{
   session?: SessionTab
 }>()
 
+/** 窗格状态点：本地恒绿；远程跟随连接状态（避免断开后仍亮绿灯误导） */
+const dotStatus = computed(() => {
+  if (props.side === 'local') return 'on'
+  if (props.session?.status === 'connected') return 'on'
+  return props.session?.status === 'connecting' ? 'connecting' : 'off'
+})
+
 const emit = defineEmits<{
   (e: 'transfer-request', payload: TransferRequest): void
   (e: 'counts-changed', counts: { files: number; dirs: number }): void
@@ -1099,7 +1106,7 @@ defineExpose({
   >
     <div class="pane-head">
       <span class="pane-tab" :class="side">
-        <span class="pane-dot" />
+        <span class="pane-dot" :class="dotStatus" />
         {{ paneTitle }}<template v-if="side === 'remote'"> · {{ currentDirName }}</template>
       </span>
     </div>
@@ -1445,7 +1452,13 @@ defineExpose({
   width: 7px;
   height: 7px;
   border-radius: 50%;
+  background: var(--text-tertiary);
+}
+.pane-dot.on {
   background: #2ecc71;
+}
+.pane-dot.connecting {
+  background: #f1c40f;
 }
 .pane-dot + * {
   margin-left: 2px;
@@ -1583,13 +1596,13 @@ defineExpose({
   user-select: none;
   flex: none;
 }
-.ft-head span {
+.ft-head > span {
   cursor: pointer;
   white-space: nowrap;
   position: relative;
   border-right: 1px solid var(--stroke-strong);
 }
-.ft-head span:last-child {
+.ft-head > span:last-child {
   border-right: none;
 }
 .ft-grip {

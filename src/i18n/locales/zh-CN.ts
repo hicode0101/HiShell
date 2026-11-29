@@ -248,6 +248,8 @@ export default {
     proxyTooltip: '代理连接方式：{mode}',
     localBadge: '本地终端',
     hasForwardsTip: '已配置端口转发规则，点击查看',
+    copyAddress: '复制连接字符串',
+    addressCopied: '连接字符串已复制',
   },
 
   statusbar: {
@@ -309,7 +311,7 @@ export default {
     paneRemote: '服务端',
     connected: '已连接 {addr}',
     connecting: '连接中…',
-    notConnected: '未连接（模拟数据）',
+    notConnected: '未连接',
     thisPC: '此电脑',
     rootDir: '根目录',
     quick: {
@@ -437,6 +439,7 @@ export default {
       paused: '已暂停：{name}',
       cancelled: '已取消：{name}',
       resuming: '断点续传：{name}',
+      noChannel: '无可用连接通道，未加入队列：{name}',
     },
   },
 

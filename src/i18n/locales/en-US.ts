@@ -246,6 +246,8 @@ export default {
     proxyTooltip: 'Proxy mode: {mode}',
     localBadge: 'Local Terminal',
     hasForwardsTip: 'Port forwarding rules configured, click to view',
+    copyAddress: 'Copy connection string',
+    addressCopied: 'Connection string copied',
   },
 
   statusbar: {
@@ -307,7 +309,7 @@ export default {
     paneRemote: 'Remote',
     connected: 'Connected {addr}',
     connecting: 'Connecting…',
-    notConnected: 'Not connected (mock data)',
+    notConnected: 'Not connected',
     thisPC: 'This PC',
     rootDir: 'Root',
     quick: {
@@ -435,6 +437,7 @@ export default {
       paused: 'Paused: {name}',
       cancelled: 'Cancelled: {name}',
       resuming: 'Resuming from offset: {name}',
+      noChannel: 'No active connection channel — not queued: {name}',
     },
   },
 
@@ -570,7 +573,7 @@ export default {
     keepalive: 'Keepalive',
     keepaliveUnit: 'Count max fixed at 10, configurable from M1',
     connectTimeout: 'Connect timeout',
-    testOk: 'Mock result: reachable (prototype stage)',
+    testOk: 'Connection test is unavailable in browser preview. Please run the desktop app.',
     savedToast: 'Connection "{name}" saved',
     hostRequired: 'Host is required',
     mcpSection: 'AI / MCP',

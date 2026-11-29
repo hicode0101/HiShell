@@ -5,6 +5,7 @@
  */
 import { computed } from 'vue'
 import { t } from '../i18n'
+import { toast } from '../ui'
 import type { SessionTab } from '../api/types'
 import { useProfilesStore } from '../stores/profiles'
 
@@ -46,6 +47,25 @@ const proxyBadge = computed(() => {
       return { icon: 'check', text: t('sessionToolbar.direct') }
   }
 })
+
+/** 复制 ssh 连接字符串到剪贴板（writeText 失败时回退 execCommand） */
+async function copyAddress() {
+  if (props.tab.kind !== 'session') return
+  const text = props.tab.address
+  try {
+    await navigator.clipboard.writeText(text)
+  } catch {
+    const ta = document.createElement('textarea')
+    ta.value = text
+    ta.style.position = 'fixed'
+    ta.style.opacity = '0'
+    document.body.appendChild(ta)
+    ta.select()
+    document.execCommand('copy')
+    ta.remove()
+  }
+  toast(t('sessionToolbar.addressCopied'), 'success')
+}
 </script>
 
 <template>
@@ -134,6 +154,17 @@ const proxyBadge = computed(() => {
       {{ proxyBadge.text }}
     </div>
     <div class="addr-badge" :title="tab.address">{{ tab.kind === 'local' ? t('sessionToolbar.localBadge') : tab.address }}</div>
+    <button
+      v-if="isSession"
+      class="addr-copy"
+      :title="t('sessionToolbar.copyAddress')"
+      @click="copyAddress"
+    >
+      <svg width="13" height="13" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round">
+        <rect x="7" y="7" width="9" height="9" rx="1.5" />
+        <path d="M4.5 13V5.5c0-.8.7-1.5 1.5-1.5H13" />
+      </svg>
+    </button>
   </div>
 </template>
 
@@ -251,5 +282,23 @@ const proxyBadge = computed(() => {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+.addr-copy {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 22px;
+  height: 22px;
+  margin-left: 5px;
+  border: none;
+  background: transparent;
+  border-radius: var(--radius-sm);
+  color: var(--text-tertiary);
+  cursor: pointer;
+  flex: none;
+}
+.addr-copy:hover {
+  background: var(--bg-alt-hover);
+  color: var(--text-primary);
 }
 </style>
