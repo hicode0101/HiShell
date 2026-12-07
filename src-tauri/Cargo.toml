@@ -42,6 +42,9 @@ sha2 = "0.10"
 encoding_rs = "0.8"
 chardetng = "0.1"
 
+# 串口终端（Serial）：端口枚举/打开/读写
+serialport = "4"
+
 # SSH 用户密钥生成（与 russh-keys 同源 RustCrypto 生态）
 ssh-key = { version = "0.6", features = ["ed25519", "p256", "p384", "p521", "rsa", "encryption", "getrandom"] }
 rsa = "0.9"

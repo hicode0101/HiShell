@@ -9,6 +9,8 @@ import {
   type TransferDoneEvent,
   type LocalDataEvent,
   type LocalStatusEvent,
+  type ProtoDataEvent,
+  type ProtoStatusEvent,
   type McpActivityEvent,
   type McpStatusEvent,
   b64ToBytes,
@@ -60,6 +62,27 @@ export function onLocalDataFor(lid: number, handler: DataHandler): () => void {
   if (pending) {
     pending.forEach((b) => handler(b))
     pendingLocalData.delete(lid)
+  }
+  set.add(handler)
+  return () => {
+    set!.delete(handler)
+  }
+}
+
+/** Serial / Telnet（proto 会话，pid 空间与 sid/lid 独立） */
+const protoDataHandlers = new Map<number, Set<DataHandler>>()
+const pendingProtoData = new Map<number, Uint8Array[]>()
+
+export function onProtoDataFor(pid: number, handler: DataHandler): () => void {
+  let set = protoDataHandlers.get(pid)
+  if (!set) {
+    set = new Set()
+    protoDataHandlers.set(pid, set)
+  }
+  const pending = pendingProtoData.get(pid)
+  if (pending) {
+    pending.forEach((b) => handler(b))
+    pendingProtoData.delete(pid)
   }
   set.add(handler)
   return () => {
@@ -127,6 +150,22 @@ export function initGlobalEvents() {
 
   listenEvent<LocalStatusEvent>('local-status', (e) => {
     sessions.setStatusByLid(e.lid, 'disconnected', t('terminal.localExited'))
+  })
+
+  listenEvent<ProtoDataEvent>('proto-data', (e) => {
+    const bytes = b64ToBytes(e.data)
+    const handlers = protoDataHandlers.get(e.pid)
+    if (handlers && handlers.size) {
+      handlers.forEach((h) => h(bytes))
+    } else {
+      const arr = pendingProtoData.get(e.pid) ?? []
+      if (arr.length < 64) arr.push(bytes)
+      pendingProtoData.set(e.pid, arr)
+    }
+  })
+
+  listenEvent<ProtoStatusEvent>('proto-status', (e) => {
+    sessions.setStatusByPid(e.pid, e.status, e.message)
   })
 
   listenEvent<McpActivityEvent>('mcp-activity', (e) => {

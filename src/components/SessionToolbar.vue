@@ -126,6 +126,22 @@ async function copyAddress() {
       </button>
     </template>
 
+    <!-- serial / telnet 标签：重连 / 断开（无视图切换、端口转发） -->
+    <template v-else-if="tab.kind === 'serial' || tab.kind === 'telnet'">
+      <button class="st-btn" :title="t('common.reconnect')" :disabled="tab.status === 'connected'" @click="cmd('reconnect')">
+        <svg width="15" height="15" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round">
+          <path d="M8.3 11.7l3.4-3.4M8.8 4.9l1.7-1.7a3.3 3.3 0 0 1 4.7 4.7l-1.7 1.7M11.2 15.1l-1.7 1.7a3.3 3.3 0 0 1-4.7-4.7l1.7-1.7" />
+        </svg>
+        {{ t('sessionToolbar.connect') }}
+      </button>
+      <button class="st-btn" :title="t('sessionToolbar.disconnect')" :disabled="tab.status === 'disconnected'" @click="cmd('disconnect')">
+        <svg width="15" height="15" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round">
+          <path d="M10 3.5V10M5.9 6.2a6 6 0 1 0 8.2 0" />
+        </svg>
+        {{ t('common.disconnect') }}
+      </button>
+    </template>
+
     <template v-if="tab.viewMode === 'terminal'">
       <div v-if="isSession" class="st-divider" />
       <button class="st-btn" :title="t('sessionToolbar.clearShortcut')" @click="tabCmd('clear')">

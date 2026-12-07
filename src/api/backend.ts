@@ -4,7 +4,7 @@
  * - 浏览器环境：mock 实现（本地文件树/模拟传输），便于 UI 预览
  */
 import { isTauri, tauriInvoke } from './adapter'
-import type { DirEntry, LocalTermSession, RemoteFileContent, SshProfile, ForwardRule } from './types'
+import type { DirEntry, LocalTermSession, RemoteFileContent, SshProfile, ForwardRule, SerialOpenOpts, TelnetOpenOpts } from './types'
 import pkg from '../../package.json'
 
 /* ==================== 事件订阅 ==================== */
@@ -60,6 +60,16 @@ export interface LocalDataEvent {
 export interface LocalStatusEvent {
   lid: number
   status: 'exited'
+}
+/** Serial / Telnet（proto 会话）数据/状态事件 */
+export interface ProtoDataEvent {
+  pid: number
+  data: string
+}
+export interface ProtoStatusEvent {
+  pid: number
+  status: 'connected' | 'disconnected'
+  message?: string
 }
 /** 会话导入候选项（Xshell / Tabby） */
 export interface ImportCandidate {
@@ -536,6 +546,42 @@ export async function localResize(lid: number, cols: number, rows: number): Prom
 
 export async function localStop(lid: number): Promise<void> {
   return tauriInvoke<void>('local_stop', { lid })
+}
+
+/* ==================== Serial / Telnet（proto 会话） ==================== */
+
+export interface SerialPortInfo {
+  name: string
+  description?: string
+}
+
+/** 枚举本机串口（浏览器预览回退静态列表） */
+export async function serialList(): Promise<SerialPortInfo[]> {
+  if (isTauri) return tauriInvoke<SerialPortInfo[]>('serial_list')
+  return [
+    { name: 'COM3', description: 'Mock USB Serial' },
+    { name: 'COM5', description: 'Mock USB Serial' },
+  ]
+}
+
+export async function serialOpen(opts: SerialOpenOpts): Promise<number> {
+  return tauriInvoke<number>('serial_open', { opts })
+}
+
+export async function telnetOpen(opts: TelnetOpenOpts): Promise<number> {
+  return tauriInvoke<number>('telnet_open', { opts })
+}
+
+export async function protoWrite(pid: number, bytes: Uint8Array): Promise<void> {
+  return tauriInvoke<void>('proto_write', { pid, data: bytesToB64(bytes) })
+}
+
+export async function protoResize(pid: number, cols: number, rows: number): Promise<void> {
+  return tauriInvoke<void>('proto_resize', { pid, cols, rows })
+}
+
+export async function protoStop(pid: number): Promise<void> {
+  return tauriInvoke<void>('proto_stop', { pid })
 }
 
 /* ==================== 本地终端会话配置 ==================== */

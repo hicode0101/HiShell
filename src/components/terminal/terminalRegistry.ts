@@ -24,6 +24,8 @@ export interface TerminalEntry {
   wired: boolean
   /** 本地终端模式：输入/尺寸是否已接线 */
   localWired: boolean
+  /** proto 会话（serial/telnet）：输入是否已接线 */
+  protoWired: boolean
 }
 
 const registry = new Map<string, TerminalEntry>()
@@ -150,7 +152,7 @@ export function getTerminal(tab: SessionTab): TerminalEntry {
     term.loadAddon(search)
     term.attachCustomKeyEventHandler((ev) => terminalClipboardKeys(term, ev))
 
-    entry = { term, fit, search, wired: false, localWired: false }
+    entry = { term, fit, search, wired: false, localWired: false, protoWired: false }
     registry.set(tab.id, entry)
     // 尺寸变化时同步到会话标签（状态栏显示 cols×rows）
     term.onResize(({ cols, rows }) => {

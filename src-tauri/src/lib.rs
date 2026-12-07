@@ -9,9 +9,11 @@ mod logger;
 mod mcp;
 mod paths;
 pub mod profile_store;
+pub mod proto;
 pub mod secrets;
 pub mod ssh;
 
+use proto::ProtoManager;
 use ssh::{Sessions, Transfers};
 use tauri::Manager;
 
@@ -22,6 +24,7 @@ pub fn run() {
         .plugin(tauri_plugin_dialog::init())
         .manage(Sessions(std::sync::Arc::new(ssh::SessionManager::new())))
         .manage(Transfers(std::sync::Arc::new(ssh::TransferManager::new())))
+        .manage(ProtoManager::default())
         .manage(commands::local::LocalManager::default())
         .manage(commands::userkeys::KeyGenSessions::default())
         .invoke_handler(tauri::generate_handler![
@@ -86,6 +89,12 @@ pub fn run() {
             commands::local::local_write,
             commands::local::local_resize,
             commands::local::local_stop,
+            commands::serial::serial_list,
+            commands::serial::serial_open,
+            commands::telnet::telnet_open,
+            commands::proto::proto_write,
+            commands::proto::proto_resize,
+            commands::proto::proto_stop,
             commands::local_profiles::local_session_list,
             commands::local_profiles::local_session_save,
             commands::mcp::mcp_config_get,

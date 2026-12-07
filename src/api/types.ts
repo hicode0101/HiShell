@@ -118,10 +118,26 @@ export function defaultProfile(partial: Partial<SshProfile> = {}): SshProfile {
 export type SessionStatus = 'connecting' | 'connected' | 'disconnected'
 export type ViewMode = 'terminal' | 'sftp'
 
+/** Serial 连接参数（对齐 tabby-serial；后端 serialport-rs 能力边界内） */
+export interface SerialOpenOpts {
+  port: string
+  baud: number
+  dataBits: 5 | 6 | 7 | 8
+  stopBits: 1 | 2
+  parity: 'none' | 'odd' | 'even'
+  flow: 'none' | 'rtscts' | 'xonxoff'
+}
+
+/** Telnet 连接参数 */
+export interface TelnetOpenOpts {
+  host: string
+  port: number
+}
+
 export interface SessionTab {
   id: string
-  /** session=SSH 会话 / local=本地终端 / settings=设置页 */
-  kind: 'session' | 'local' | 'settings'
+  /** session=SSH 会话 / serial=串口 / telnet=远程登录 / local=本地终端 / settings=设置页 */
+  kind: 'session' | 'serial' | 'telnet' | 'local' | 'settings'
   title: string
   address: string
   profileId?: string
@@ -129,6 +145,10 @@ export interface SessionTab {
   sid?: number
   /** 后端本地终端 id（tauri 环境，本地终端标签） */
   lid?: number
+  /** 后端 proto 会话 id（tauri 环境，serial/telnet 标签共用一个 id 空间） */
+  pid?: number
+  /** serial/telnet 连接参数存档：断开重连时原样重开 */
+  protoOpts?: SerialOpenOpts | TelnetOpenOpts
   status: SessionStatus
   /** 断开/失败原因（后端推送） */
   statusMessage?: string

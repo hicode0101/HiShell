@@ -149,6 +149,10 @@ function tabAccent(tab: SessionTab): string {
       return 'var(--type-local)'
     case 'session':
       return 'var(--type-ssh)'
+    case 'serial':
+      return 'var(--type-serial)'
+    case 'telnet':
+      return 'var(--type-telnet)'
     default:
       return 'var(--accent)'
   }

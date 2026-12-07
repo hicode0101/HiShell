@@ -6,12 +6,14 @@ const props = withDefaults(
     open: boolean
     title: string
     width?: number
+    /** 面板最小高度（px）：内容不足时拉伸 body 区域；不传则按内容自适应 */
+    minHeight?: number
     /** 打开时按回车触发 confirm（用于删除确认等无输入框的对话框） */
     enterConfirm?: boolean
     /** 打开时聚焦首个文本输入框并全选（重命名/新建类：键入直接替换预填内容） */
     autofocusSelect?: boolean
   }>(),
-  { width: 560, enterConfirm: false, autofocusSelect: false },
+  { width: 560, minHeight: 0, enterConfirm: false, autofocusSelect: false },
 )
 
 const emit = defineEmits<{
@@ -125,7 +127,7 @@ watch(
       <div
         ref="panelEl"
         class="f-dialog"
-        :style="{ width: width + 'px', transform: `translate(${dragOffset.x}px, ${dragOffset.y}px)` }"
+        :style="{ width: width + 'px', minHeight: minHeight ? minHeight + 'px' : undefined, transform: `translate(${dragOffset.x}px, ${dragOffset.y}px)` }"
         role="dialog"
         aria-modal="true"
         tabindex="-1"

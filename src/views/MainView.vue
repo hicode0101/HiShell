@@ -9,6 +9,8 @@ import StatusBar from '../components/StatusBar.vue'
 import TerminalPane from '../components/terminal/TerminalPane.vue'
 import SftpView from '../components/sftp/SftpView.vue'
 import ConnectDialog from '../components/connect/ConnectDialog.vue'
+import SerialDialog from '../components/connect/SerialDialog.vue'
+import TelnetDialog from '../components/connect/TelnetDialog.vue'
 import PortForwardDialog from '../components/ports/PortForwardDialog.vue'
 import PromptDialog from '../components/PromptDialog.vue'
 import ImportDialog from '../components/import/ImportDialog.vue'
@@ -41,6 +43,8 @@ const renameDialogOpen = ref(false)
 const renameValue = ref('')
 const aboutOpen = ref(false)
 const importDialogOpen = ref(false)
+const serialDialogOpen = ref(false)
+const telnetDialogOpen = ref(false)
 const sessionManagerOpen = ref(false)
 const localSessionsOpen = ref(false)
 /** 正在重命名的目标标签 id（右键菜单指定，可能与当前激活标签不同） */
@@ -107,10 +111,10 @@ function command(raw: string) {
       sessions.createLocalTab()
       break
     case 'new-serial':
-      toast(t('main.serialTodo'))
+      serialDialogOpen.value = true
       break
     case 'new-telnet':
-      toast(t('main.telnetTodo'))
+      telnetDialogOpen.value = true
       break
     case 'import-sessions':
       importDialogOpen.value = true
@@ -120,7 +124,11 @@ function command(raw: string) {
       break
     case 'reconnect': {
       const tab = sessions.activeTab
-      if (tab?.profileId) {
+      if (tab && (tab.kind === 'serial' || tab.kind === 'telnet')) {
+        // serial/telnet：按标签存档的连接参数原样重开
+        toast(t('main.reconnecting', { host: tab.title }))
+        sessions.reconnectProto(tab.id).catch((e) => toast(t('main.reconnectFailed', { reason: String(e) }), 'error'))
+      } else if (tab?.profileId) {
         // 快速连接的临时配置不进前端列表，这里不能查 profiles.byId 做门禁，
         // 直接凭 profileId 重连（后端按 id 读盘），失败时给出可见错误
         toast(t('main.reconnecting', { host: tab.title }))
@@ -423,6 +431,8 @@ function isHidden(tab: { kind: SessionTab['kind']; viewMode: SessionTab['viewMod
     <PortForwardDialog />
     <PromptDialog />
     <ImportDialog v-model:open="importDialogOpen" />
+    <SerialDialog v-model:open="serialDialogOpen" />
+    <TelnetDialog v-model:open="telnetDialogOpen" />
     <SessionManagerDialog v-model:open="sessionManagerOpen" />
     <LocalSessionDialog v-model:open="localSessionsOpen" />
     <UserKeysDialog v-model:open="userKeysOpen" />

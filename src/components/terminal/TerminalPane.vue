@@ -6,8 +6,8 @@ import { useSessionsStore } from '../../stores/sessions'
 import { t } from '../../i18n'
 import { isTauri } from '../../api/adapter'
 import { showContextMenu } from '../../ui'
-import { onSshDataFor, onLocalDataFor } from '../../stores/events'
-import { localResize, localWrite, sshResize, sshWrite } from '../../api/backend'
+import { onSshDataFor, onLocalDataFor, onProtoDataFor } from '../../stores/events'
+import { localResize, localWrite, protoResize, protoWrite, sshResize, sshWrite } from '../../api/backend'
 import { applySettingsToTerminals, attachTerminal, detachTerminal, terminalEntry } from './terminalRegistry'
 import { COPY_SHORTCUT, PASTE_SHORTCUT } from '../../utils/platform'
 
@@ -21,6 +21,7 @@ const settings = useSettingsStore()
 let container: HTMLElement | null = null
 let unlistenData: (() => void) | null = null
 let unlistenLocal: (() => void) | null = null
+let unlistenProto: (() => void) | null = null
 
 /**
  * 终端状态横幅：必须用 \r\n 换行——xterm 的裸 LF 只下移不回列，
@@ -117,13 +118,14 @@ onMounted(() => {
   // 「正在连接」横幅由 sessions store 在发起连接前写入（含未 open 时缓冲的写入），
   // 这里不再重复打印——此前只在本钩子打印，导致第二个及之后的标签看不到该提示
 })
-// 尺寸变化同步到后端 PTY（SSH 会话或本地终端）
+// 尺寸变化同步到后端 PTY（SSH 会话、本地终端或 proto 会话的 NAWS）
 watch(
   () => [props.tab.cols, props.tab.rows],
   ([cols, rows]) => {
     if (!isTauri || !cols || !rows) return
     if (props.tab.sid !== undefined) sshResize(props.tab.sid, cols, rows).catch(() => {})
     if (props.tab.lid !== undefined) localResize(props.tab.lid, cols, rows).catch(() => {})
+    if (props.tab.pid !== undefined) protoResize(props.tab.pid, cols, rows).catch(() => {})
   },
 )
 
@@ -157,6 +159,11 @@ function resolveEntryBySid(sid: number) {
 
 function resolveEntryByLid(lid: number) {
   const tab = useSessionsStore().tabs.find((t) => t.lid === lid)
+  return tab ? terminalEntry(tab.id) : undefined
+}
+
+function resolveEntryByPid(pid: number) {
+  const tab = useSessionsStore().tabs.find((t) => t.pid === pid)
   return tab ? terminalEntry(tab.id) : undefined
 }
 
@@ -213,12 +220,42 @@ watch(
   { immediate: true },
 )
 
+// proto 会话（serial/telnet，pid）：订阅 proto-data，输入走 proto_write、尺寸走 proto_resize
+watch(
+  () => props.tab.pid,
+  (pid) => {
+    if (!isTauri || pid === undefined) return
+    if (unlistenProto) unlistenProto()
+    unlistenProto = onProtoDataFor(pid, (bytes) => {
+      resolveEntryByPid(pid)?.term.write(bytes)
+    })
+    const entry = resolveEntryByPid(pid)
+    if (entry && !entry.protoWired) {
+      entry.protoWired = true
+      const encoder = new TextEncoder()
+      // 按标签 id（跨重连不变）动态解析当前 pid 写入——重连后旧闭包里的 pid 已失效
+      const tabId = props.tab.id
+      entry.term.onData((d) => {
+        const tab = useSessionsStore().tabs.find((x) => x.id === tabId)
+        if (tab?.pid !== undefined && isTauri) {
+          protoWrite(tab.pid, encoder.encode(d)).catch(() => {})
+        }
+      })
+    }
+    // 首次尺寸同步（telnet 的 NAWS 上报；serial 无 PTY 概念，后端忽略）
+    if (entry) protoResize(pid, entry.term.cols, entry.term.rows).catch(() => {})
+  },
+  { immediate: true },
+)
+
 onUnmounted(() => {
   window.removeEventListener('hishell-tab-command', onTabCommand)
   if (unlistenData) unlistenData()
   unlistenData = null
   if (unlistenLocal) unlistenLocal()
   unlistenLocal = null
+  if (unlistenProto) unlistenProto()
+  unlistenProto = null
   detachTerminal(props.tab.id)
 })
 

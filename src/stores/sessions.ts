@@ -1,9 +1,9 @@
 /** 会话标签状态：多标签、激活、视图模式、连接状态机（tauri 真实连接 / mock 模拟） */
 import { defineStore } from 'pinia'
 import { isTauri } from '../api/adapter'
-import { localStart, localStop, sshConnect, sshDisconnect, sshDuplicateChannel } from '../api/backend'
+import { localStart, localStop, protoStop, serialOpen, sshConnect, sshDisconnect, sshDuplicateChannel, telnetOpen } from '../api/backend'
 import { writeConnectingBanner } from '../components/terminal/terminalRegistry'
-import type { SessionTab, SshProfile, ViewMode } from '../api/types'
+import type { SessionTab, SerialOpenOpts, SshProfile, TelnetOpenOpts, ViewMode } from '../api/types'
 import { t } from '../i18n'
 
 let nextId = 1
@@ -34,6 +34,8 @@ export const useSessionsStore = defineStore('sessions', {
     prompts: [] as { sid: number; key: string; payload: Record<string, unknown> }[],
     /** 事件早于 sid 回传到达时的状态缓冲 */
     pendingStatus: {} as Record<number, { status: SessionTab['status']; message?: string }>,
+    /** proto（serial/telnet）状态早于 pid 回填到达时的缓冲（仅缓存 connected，避免断开事件残留） */
+    pendingProtoStatus: {} as Record<number, { status: SessionTab['status']; message?: string }>,
   }),
   getters: {
     activeTab: (st): SessionTab | undefined => st.tabs.find((t) => t.id === st.activeTabId),
@@ -187,7 +189,11 @@ export const useSessionsStore = defineStore('sessions', {
       if (tab.sid !== undefined && isTauri) {
         await sshDisconnect(tab.sid).catch(() => {})
       }
+      if (tab.pid !== undefined && isTauri) {
+        await protoStop(tab.pid).catch(() => {})
+      }
       tab.sid = undefined // 后端会话已销毁，旧 sid 置空
+      tab.pid = undefined
       tab.status = 'disconnected'
     },
     /** 由 ssh-status 事件驱动 */
@@ -207,6 +213,116 @@ export const useSessionsStore = defineStore('sessions', {
       if (tab) {
         tab.status = status
         if (message) tab.statusMessage = message
+      }
+    },
+    /** 由 proto-status 事件驱动（serial/telnet）；pid 未回填时缓冲 connected */
+    setStatusByPid(pid: number, status: SessionTab['status'], message?: string) {
+      const tab = this.tabs.find((x) => x.pid === pid)
+      if (tab) {
+        tab.status = status
+        if (message) tab.statusMessage = message
+      } else if (status === 'connected') {
+        this.pendingProtoStatus[pid] = { status, message }
+      }
+    },
+    /** 通用：pid 回填后应用缓冲的 proto 状态 */
+    applyPendingProtoStatus(tab: SessionTab) {
+      if (tab.pid === undefined) return
+      const pending = this.pendingProtoStatus[tab.pid]
+      if (pending) {
+        tab.status = pending.status
+        if (pending.message) tab.statusMessage = pending.message
+        delete this.pendingProtoStatus[tab.pid]
+      }
+    },
+    /** 新建 Serial 终端标签：tauri 打开真实串口（proto-data 事件驱动），浏览器 mock 模拟 */
+    createSerialSession(opts: SerialOpenOpts): SessionTab {
+      const raw = makeTab({
+        kind: 'serial',
+        title: opts.port,
+        address: `serial://${opts.port}:${opts.baud}`,
+        status: 'connecting',
+        protoOpts: { ...opts },
+      })
+      this.tabs.push(raw)
+      const tab = this.tabs[this.tabs.length - 1] as SessionTab
+      this.activeTabId = tab.id
+      if (isTauri) {
+        writeConnectingBanner(tab)
+        serialOpen(opts)
+          .then((pid) => {
+            tab.pid = pid
+            // serial_open 在返回前就广播 connected：先回填 pid 再应用缓冲状态
+            this.applyPendingProtoStatus(tab)
+          })
+          .catch((e) => {
+            tab.status = 'disconnected'
+            tab.statusMessage = String(e)
+          })
+      } else {
+        setTimeout(() => {
+          if (tab.status === 'connecting') tab.status = 'connected'
+        }, 900)
+      }
+      return tab
+    },
+    /** 新建 Telnet 终端标签：tauri 走 telnet_open（TCP + 协议协商异步进行） */
+    createTelnetSession(opts: TelnetOpenOpts): SessionTab {
+      const raw = makeTab({
+        kind: 'telnet',
+        title: opts.host,
+        address: `telnet://${opts.host}:${opts.port}`,
+        status: 'connecting',
+        protoOpts: { ...opts },
+      })
+      this.tabs.push(raw)
+      const tab = this.tabs[this.tabs.length - 1] as SessionTab
+      this.activeTabId = tab.id
+      if (isTauri) {
+        writeConnectingBanner(tab)
+        telnetOpen(opts)
+          .then((pid) => {
+            tab.pid = pid
+            this.applyPendingProtoStatus(tab)
+          })
+          .catch((e) => {
+            tab.status = 'disconnected'
+            tab.statusMessage = String(e)
+          })
+      } else {
+        setTimeout(() => {
+          if (tab.status === 'connecting') tab.status = 'connected'
+        }, 900)
+      }
+      return tab
+    },
+    /** 重连 serial/telnet 标签：按存档的连接参数原样重开 */
+    async reconnectProto(tabId: string) {
+      const tab = this.tabs.find((x) => x.id === tabId)
+      if (!tab || !tab.protoOpts) return
+      if (tab.pid !== undefined && isTauri) {
+        await protoStop(tab.pid).catch(() => {})
+        tab.pid = undefined
+      }
+      tab.status = 'connecting'
+      if (!isTauri) {
+        setTimeout(() => {
+          if (tab.status === 'connecting') tab.status = 'connected'
+        }, 900)
+        return
+      }
+      writeConnectingBanner(tab)
+      try {
+        const pid =
+          tab.kind === 'serial'
+            ? await serialOpen(tab.protoOpts as SerialOpenOpts)
+            : await telnetOpen(tab.protoOpts as TelnetOpenOpts)
+        tab.pid = pid
+        this.applyPendingProtoStatus(tab)
+      } catch (e) {
+        tab.status = 'disconnected'
+        tab.statusMessage = String(e)
+        throw e
       }
     },
     /** 新建本地终端标签：tauri 走 local_start（PTY），浏览器 mock 模拟 shell。
@@ -266,6 +382,9 @@ export const useSessionsStore = defineStore('sessions', {
       }
       if (tab.lid !== undefined && isTauri) {
         localStop(tab.lid).catch(() => {})
+      }
+      if (tab.pid !== undefined && isTauri) {
+        protoStop(tab.pid).catch(() => {})
       }
       const wasActive = this.activeTabId === id
       this.tabs.splice(idx, 1)
