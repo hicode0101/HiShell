@@ -317,7 +317,7 @@ onUnmounted(() => {
       />
     </div>
 
-    <TransferQueue />
+    <TransferQueue :sid="tab.sid" />
 
     <div class="sftp-status">
       <span class="ss-conn">

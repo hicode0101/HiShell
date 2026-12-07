@@ -30,7 +30,6 @@ import {
 } from '../../api/backend'
 import { isTauri } from '../../api/adapter'
 import { joinLocalPath } from '../../api/localpath'
-import { useTransfersStore } from '../../stores/transfers'
 import { useSettingsStore } from '../../stores/settings'
 import { formatBytes, formatTime, fileKindLabel } from '../../utils/format'
 import { t } from '../../i18n'
@@ -81,7 +80,6 @@ const backStack = ref<string[]>([])
 const forwardStack = ref<string[]>([])
 
 /* ---------- 文件操作对话框（重命名/新建/删除确认/属性） ---------- */
-const transfers = useTransfersStore()
 
 type DialogKind = 'rename' | 'newFolder' | 'delete' | 'props'
 const dialog = ref<DialogKind | null>(null)
@@ -749,6 +747,34 @@ function typeaheadChar(c: string) {
   typeaheadBuf = ''
 }
 
+/* ---------- 工具栏（文件列表上方图标按钮） ----------
+ * 与右键菜单同一套动作，按各自侧别能力裁剪：
+ * 远端多「更改权限 / 显示隐藏」，本地无隐藏文件过滤概念。
+ * 动作作用于当前选中条目；属性仅单选可用（同菜单多选隐藏规则）。 */
+
+const selEntries = computed(() => entries.value.filter((x) => selected.value.has(x.name) && x.name !== '..'))
+const selHasDrive = computed(() => selEntries.value.some((x) => !!x.path))
+
+function tbProps() {
+  const first = selEntries.value[0]
+  if (first) openProps(first)
+}
+
+function tbChmod() {
+  const first = selEntries.value[0]
+  if (first) openChmod(first)
+}
+
+function tbDelete() {
+  const first = selEntries.value[0]
+  if (first) openDelete(first)
+}
+
+function tbEdit() {
+  const first = selEntries.value[0]
+  if (first) openEdit(first)
+}
+
 /* ---------- 右键菜单 ---------- */
 
 function rowContextMenu(e: MouseEvent, entry: DirEntry) {
@@ -1025,49 +1051,9 @@ async function openEntry(entry: DirEntry) {
     openPath(full).catch((e) => toast(String(e), 'error'))
     return
   }
-  // 远程文件：下载到临时目录后用系统默认程序打开
-  if (!ensureRemote()) return
-  try {
-    const temp = await specialDir('temp')
-    const targetDir = joinLocalPath(temp, 'hishell-open')
-    fsMkdir(targetDir).catch(() => {})
-    const localPath = joinLocalPath(targetDir, entry.name)
-    const id = await transfers.submit({
-      sid: props.session!.sid!,
-      name: entry.name,
-      isDir: false,
-      direction: 'download',
-      localPath,
-      remotePath: full,
-      total: entry.size || 1,
-    })
-    if (!id) return
-    toast(t('sftp.openDownloading', { name: entry.name }))
-    waitForTransferDone(id, localPath)
-  } catch (e) {
-    toast(String(e), 'error')
-  }
-}
-
-/** 等传输完成后用系统程序打开 */
-function waitForTransferDone(id: string, localPath: string) {
-  const deadline = Date.now() + 120_000
-  const timer = window.setInterval(() => {
-    const it = transfers.items.find((x) => x.id === id)
-    if (!it) {
-      window.clearInterval(timer)
-      return
-    }
-    if (it.status === 'done') {
-      window.clearInterval(timer)
-      openPath(localPath).catch((e) => toast(String(e), 'error'))
-    } else if (it.status === 'failed' || it.status === 'cancelled') {
-      window.clearInterval(timer)
-      toast(t('sftp.openDownloadFailed', { name: it.name }), 'error')
-    } else if (Date.now() > deadline) {
-      window.clearInterval(timer)
-    }
-  }, 300)
+  // 远程文件：与右键「下载」同一逻辑——发出传输请求，由 SftpView 入队
+  // 下载到左侧本地窗格当前目录（含断连提示、同名覆盖确认）
+  emit('transfer-request', { entries: [entry], from: props.side, fromPath: path.value })
 }
 
 function joinPath(base: string, name: string): string {
@@ -1142,6 +1128,54 @@ defineExpose({
         @click.stop="openFavorites"
       >
         <FIcon :name="isFav ? 'star-fill' : 'star'" :size="15" />
+      </button>
+    </div>
+
+    <!-- 常用操作工具栏：与右键菜单一致，按侧别裁剪（远端独有 权限/隐藏文件）；本地侧与文件列表左缘对齐 -->
+    <div class="pane-tools" :class="{ 'ql-offset': side === 'local' }">
+      <!-- 本地窗格：行首分隔线，与下方快捷链接栏右边框连成一线 -->
+      <span v-if="side === 'local'" class="pt-sep lead" />
+      <button
+        class="pt-btn"
+        :title="t('sftp.newFolder')"
+        :disabled="!path || (side === 'remote' && session?.status !== 'connected')"
+        @click="openNewFolder"
+      >
+        <FIcon name="folder" :size="15" />
+      </button>
+      <button class="pt-btn" :title="t('sftp.props')" :disabled="selEntries.length !== 1" @click="tbProps">
+        <FIcon name="info" :size="15" />
+      </button>
+      <template v-if="side === 'remote'">
+        <button class="pt-btn" :title="t('sftp.chmod')" :disabled="!selEntries.length" @click="tbChmod">
+          <FIcon name="lock" :size="15" />
+        </button>
+        <button
+          class="pt-btn"
+          :class="{ active: showHidden }"
+          :title="showHidden ? t('sftp.showHidden') : t('sftp.hideHidden')"
+          @click="toggleShowHidden"
+        >
+          <FIcon :name="showHidden ? 'eye' : 'eye-off'" :size="15" />
+        </button>
+        <!-- 在线编辑：仅单选文件可用（同右键菜单规则） -->
+        <button
+          class="pt-btn"
+          :title="t('sftp.edit')"
+          :disabled="selEntries.length !== 1 || selEntries[0]?.kind !== 'file'"
+          @click="tbEdit"
+        >
+          <FIcon name="code" :size="15" />
+        </button>
+      </template>
+      <span class="pt-sep" />
+      <button
+        class="pt-btn danger"
+        :title="t('sftp.delete')"
+        :disabled="!selEntries.length || selHasDrive"
+        @click="tbDelete"
+      >
+        <FIcon name="trash" :size="15" />
       </button>
     </div>
 
@@ -1234,8 +1268,9 @@ defineExpose({
                 {{ entry.name }}
               </span>
               <span class="col-size">{{ entry.kind === 'dir' ? '' : formatBytes(entry.size) }}</span>
-              <span class="col-type">{{ fileKindLabel(entry.kind, entry.name) }}</span>
-              <span class="col-mtime">{{ formatTime(entry.mtime) }}</span>
+              <!-- '..' 伪条目：类型与修改时间不显示 -->
+              <span class="col-type">{{ entry.name === '..' ? '' : fileKindLabel(entry.kind, entry.name) }}</span>
+              <span class="col-mtime">{{ entry.name === '..' ? '' : formatTime(entry.mtime) }}</span>
               <span v-if="side === 'remote'" class="col-attrs mono">{{ entry.attrs || '' }}</span>
             </div>
             <div v-if="!sortedEntries.length && !loading" class="ft-empty">{{ loadError || t('sftp.emptyFolder') }}</div>
@@ -1467,7 +1502,7 @@ defineExpose({
   display: flex;
   align-items: center;
   gap: 3px;
-  padding: 4px 8px 8px;
+  padding: 4px 8px 2px;
   flex: none;
 }
 .pb-btn {
@@ -1496,6 +1531,62 @@ defineExpose({
 }
 .pb-fav.active:hover {
   color: #f8b64c;
+}
+.pane-tools {
+  display: flex;
+  align-items: center;
+  gap: 3px;
+  padding: 0 8px 6px;
+  flex: none;
+  user-select: none;
+}
+.pt-btn {
+  width: 26px;
+  height: 26px;
+  border: none;
+  background: transparent;
+  border-radius: var(--radius-sm);
+  color: var(--text-secondary);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  flex: none;
+  padding: 0;
+}
+.pt-btn:hover:not(:disabled) {
+  background: var(--bg-alt-hover);
+  color: var(--text-primary);
+}
+.pt-btn:disabled {
+  color: var(--text-disabled);
+  cursor: default;
+}
+/* 开关型按钮（显示隐藏文件）：开启时常亮 accent */
+.pt-btn.active {
+  color: var(--accent);
+}
+.pt-btn.active:hover:not(:disabled) {
+  color: var(--accent);
+}
+/* 危险动作（删除）：悬停警示色 */
+.pt-btn.danger:hover:not(:disabled) {
+  color: var(--danger);
+}
+.pt-sep {
+  width: 1px;
+  height: 16px;
+  background: var(--stroke-divider);
+  margin: 0 4px;
+  flex: none;
+}
+/* 本地窗格：快捷链接栏（108px + 1px 分隔线）占位，工具栏与文件列表左缘对齐 */
+.pane-tools.ql-offset {
+  padding-left: 109px;
+}
+/* 行首分隔线左缩 1px，与快捷链接栏的右边框（x=108~109）精确对齐连成一线 */
+.pane-tools .pt-sep.lead {
+  margin-left: -1px;
 }
 .pb-path {
   flex: 1;

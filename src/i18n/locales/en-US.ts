@@ -299,6 +299,7 @@ export default {
 
   sftp: {
     showHidden: 'Show hidden files',
+    hideHidden: 'Hide hidden files',
     local: 'Local',
     remote: 'Remote',
     binary: 'Binary',

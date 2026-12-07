@@ -6,6 +6,9 @@ import { FProgressBar, showContextMenu, useColResize } from '../../ui'
 import { t } from '../../i18n'
 import type { TransferItem } from '../../api/types'
 
+/** sid = 当前会话 tab 的 sid；列表与日志只展示该会话的条目 */
+const props = defineProps<{ sid?: number }>()
+
 const transfers = useTransfersStore()
 
 /* ---------- 列宽拖拽调整（末列操作列为 1fr，不在宽度表内） ---------- */
@@ -27,9 +30,9 @@ const statusLabel = computed<Record<TransferItem['status'], string>>(() => ({
 const eta = (it: TransferItem) =>
   it.speed > 0 ? formatDuration(((it.total - it.transferred) / it.speed) * 1000) : '--'
 
-/* ---------- 列头排序：点击 名称/状态/进度/大小 切换升序降序，未点击前保持入队顺序 ---------- */
+/* ---------- 列头排序：点击 名称/状态/进度/大小 切换升序降序，默认按进度升序 ---------- */
 type TqSortKey = 'name' | 'status' | 'progress' | 'size'
-const sortKey = ref<TqSortKey | null>(null)
+const sortKey = ref<TqSortKey | null>('progress')
 const sortAsc = ref(true)
 
 function setSort(key: TqSortKey) {
@@ -50,10 +53,17 @@ const statusRank: Record<TransferItem['status'], number> = {
   failed: 5,
 }
 
+/* 当前会话的条目/日志（sid 相同才显示；浏览器模拟条目无 sid，仅无 sid 的 tab 可见） */
+const sessionItems = computed(() => transfers.items.filter((i) => i.sid === props.sid))
+const sessionLogs = computed(() => transfers.logs.filter((l) => l.sid === props.sid))
+const sessionRunningCount = computed(
+  () => sessionItems.value.filter((i) => i.status === 'running' || i.status === 'queued').length,
+)
+
 const sortedItems = computed(() => {
-  if (!sortKey.value) return transfers.items
+  if (!sortKey.value) return sessionItems.value
   const dir = sortAsc.value ? 1 : -1
-  const list = [...transfers.items]
+  const list = [...sessionItems.value]
   list.sort((a, b) => {
     switch (sortKey.value) {
       case 'name':
@@ -84,7 +94,7 @@ function itemMenu(e: MouseEvent, it: TransferItem) {
       ? [{ label: t('transfer.cancel'), icon: 'close', danger: true, onClick: () => transfers.cancel(it.id) }]
       : []),
     { separator: true },
-    { label: t('transfer.remove'), onClick: () => transfers.clearFinished() },
+    { label: t('transfer.remove'), onClick: () => transfers.clearFinished(props.sid) },
   ])
 }
 </script>
@@ -93,11 +103,11 @@ function itemMenu(e: MouseEvent, it: TransferItem) {
   <div class="transfer-queue">
     <div class="tq-tabs">
       <button class="tq-tab" :class="{ on: transfers.activeTab === 'transfer' }" @click="transfers.activeTab = 'transfer'">
-        {{ t('transfer.tabTransfer') }}<span v-if="transfers.runningCount" class="tq-badge">{{ transfers.runningCount }}</span>
+        {{ t('transfer.tabTransfer') }}<span v-if="sessionRunningCount" class="tq-badge">{{ sessionRunningCount }}</span>
       </button>
       <button class="tq-tab" :class="{ on: transfers.activeTab === 'log' }" @click="transfers.activeTab = 'log'">{{ t('transfer.tabLog') }}</button>
       <div class="tq-spacer" />
-      <button v-if="transfers.activeTab === 'transfer'" class="tq-action" :title="t('transfer.clearFinished')" @click="transfers.clearFinished">{{ t('transfer.clearFinished') }}</button>
+      <button v-if="transfers.activeTab === 'transfer'" class="tq-action" :title="t('transfer.clearFinished')" @click="transfers.clearFinished(props.sid)">{{ t('transfer.clearFinished') }}</button>
       <button class="tq-action" :title="transfers.expanded ? '收起' : '展开'" @click="transfers.expanded = !transfers.expanded">
         {{ transfers.expanded ? t('transfer.collapse') : t('transfer.expand') }}
       </button>
@@ -161,8 +171,8 @@ function itemMenu(e: MouseEvent, it: TransferItem) {
       </template>
 
       <div v-else class="tq-log">
-        <div v-if="!transfers.logs.length" class="tq-empty">{{ t('transfer.emptyLog') }}</div>
-        <div v-for="(log, i) in transfers.logs" :key="i" class="log-line" :class="log.kind">
+        <div v-if="!sessionLogs.length" class="tq-empty">{{ t('transfer.emptyLog') }}</div>
+        <div v-for="(log, i) in sessionLogs" :key="i" class="log-line" :class="log.kind">
           <span class="log-time">{{ log.time }}</span>
           <span>{{ log.text }}</span>
         </div>

@@ -19,7 +19,8 @@ interface StoredTransfer extends TransferItem {
 export const useTransfersStore = defineStore('transfers', {
   state: () => ({
     items: [] as StoredTransfer[],
-    logs: [] as { time: string; text: string; kind: 'info' | 'error' | 'success' }[],
+    /** sid 标记日志归属的会话；组件按当前 tab 的 sid 过滤展示 */
+    logs: [] as { time: string; text: string; kind: 'info' | 'error' | 'success'; sid?: number }[],
     expanded: true,
     activeTab: 'transfer' as 'transfer' | 'log',
   }),
@@ -31,9 +32,9 @@ export const useTransfersStore = defineStore('transfers', {
     },
   },
   actions: {
-    log(text: string, kind: 'info' | 'error' | 'success' = 'info') {
+    log(text: string, kind: 'info' | 'error' | 'success' = 'info', sid?: number) {
       const time = new Date().toLocaleTimeString('zh-CN', { hour12: false })
-      this.logs.unshift({ time, text, kind })
+      this.logs.unshift({ time, text, kind, sid })
       if (this.logs.length > 500) this.logs.pop()
     },
     /** tauri 真实传输：调后端入队，展开结果建条目，进度由事件驱动 */
@@ -61,10 +62,12 @@ export const useTransfersStore = defineStore('transfers', {
           item.direction === 'upload'
             ? t('transfer.log.enqueuedUp', { name, size: formatBytes(item.size) })
             : t('transfer.log.enqueuedDown', { name, size: formatBytes(item.size) }),
+          'info',
+          sid,
         )
         this.expanded = true
       } catch (e) {
-        this.log(`${name}: ${String(e)}`, 'error')
+        this.log(`${name}: ${String(e)}`, 'error', sid)
       }
     },
 
@@ -90,15 +93,15 @@ export const useTransfersStore = defineStore('transfers', {
         it.transferred = it.total
         it.speed = 0
         it.status = 'done'
-        this.log(t('transfer.log.done', { name: it.name, duration: formatDuration(it.elapsedMs) }), 'success')
+        this.log(t('transfer.log.done', { name: it.name, duration: formatDuration(it.elapsedMs) }), 'success', it.sid)
       } else if (error && error.includes('取消')) {
         it.status = 'cancelled'
-        this.log(t('transfer.log.cancelled', { name: it.name }), 'error')
+        this.log(t('transfer.log.cancelled', { name: it.name }), 'error', it.sid)
       } else {
         it.status = 'failed'
         // 失败原因保留在条目上，队列行状态列悬停可见
         it.error = error
-        this.log(`${it.name}: ${error ?? 'unknown'}`, 'error')
+        this.log(`${it.name}: ${error ?? 'unknown'}`, 'error', it.sid)
       }
     },
 
@@ -123,12 +126,15 @@ export const useTransfersStore = defineStore('transfers', {
         startedAt: Date.now(),
         elapsedMs: 0,
         status: opts.startPaused ? 'paused' : 'queued',
+        sid: opts.sid,
       }
       this.items.unshift(item)
       this.log(
         opts.direction === 'upload'
           ? t('transfer.log.enqueuedUp', { name: opts.name, size: formatBytes(opts.total) })
           : t('transfer.log.enqueuedDown', { name: opts.name, size: formatBytes(opts.total) }),
+        'info',
+        opts.sid,
       )
       this.expanded = true
       if (!opts.startPaused) this.start(item.id)
@@ -148,7 +154,7 @@ export const useTransfersStore = defineStore('transfers', {
       if (isTauri) {
         // 桌面模式必须有真实通道：无 sid 绝不落入浏览器模拟路径（否则假进度、假成功）
         if (opts.sid === undefined) {
-          this.log(t('transfer.log.noChannel', { name: opts.name }), 'error')
+          this.log(t('transfer.log.noChannel', { name: opts.name }), 'error', opts.sid)
           return undefined
         }
         await this.enqueueReal(opts.sid, {
@@ -191,7 +197,7 @@ export const useTransfersStore = defineStore('transfers', {
       const it = this.items.find((i) => i.id === id)
       if (it && it.status === 'running') {
         it.status = 'paused'
-        this.log(t('transfer.log.paused', { name: it.name }), 'error')
+        this.log(t('transfer.log.paused', { name: it.name }), 'error', it.sid)
         if (isTauri) transferPause(transferTid(id)).catch(() => {})
       }
     },
@@ -243,9 +249,9 @@ export const useTransfersStore = defineStore('transfers', {
         old.startedAt = Date.now()
         old.elapsedMs = 0
         old.error = undefined
-        this.log(t('transfer.log.resuming', { name: old.name }), 'info')
+        this.log(t('transfer.log.resuming', { name: old.name }), 'info', old.sid)
       } catch (e) {
-        this.log(`${old.name}: ${String(e)}`, 'error')
+        this.log(`${old.name}: ${String(e)}`, 'error', old.sid)
       }
     },
     finish(id: string, status: TransferStatus) {
@@ -258,13 +264,15 @@ export const useTransfersStore = defineStore('transfers', {
       it.status = status
       if (status === 'done') {
         it.speed = 0
-        this.log(t('transfer.log.done', { name: it.name, duration: formatDuration(it.elapsedMs) }), 'success')
+        this.log(t('transfer.log.done', { name: it.name, duration: formatDuration(it.elapsedMs) }), 'success', it.sid)
       } else if (status === 'cancelled') {
-        this.log(t('transfer.log.cancelled', { name: it.name }), 'error')
+        this.log(t('transfer.log.cancelled', { name: it.name }), 'error', it.sid)
       }
     },
-    clearFinished() {
-      this.items = this.items.filter((i) => i.status !== 'done' && i.status !== 'cancelled' && i.status !== 'failed')
+    /** 清理已完成条目；传入 sid 时只清理该会话的（面板按钮按当前 tab 操作） */
+    clearFinished(sid?: number) {
+      const finished = (i: StoredTransfer) => i.status === 'done' || i.status === 'cancelled' || i.status === 'failed'
+      this.items = this.items.filter((i) => !(sid === undefined || i.sid === sid) || !finished(i))
     },
   },
 })
