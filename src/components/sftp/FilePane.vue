@@ -312,8 +312,12 @@ function navAllowed(): boolean {
 
 /* ---------- 加载 ---------- */
 
+/** 并发加载序号：丢弃过期请求的返回，防止慢请求覆盖用户后切换的新目录 */
+let loadSeq = 0
+
 async function load(p: string, pushBack = true) {
   if (!navAllowed()) return
+  const seq = ++loadSeq
   loading.value = true
   selected.value = new Set()
   typeaheadBuf = ''
@@ -322,6 +326,7 @@ async function load(p: string, pushBack = true) {
       props.side === 'local'
         ? await listLocalDir(p)
         : await listRemoteDir(props.session?.sid, p, props.session?.status === 'connected')
+    if (seq !== loadSeq) return
     // 远程面板：未勾选「显示隐藏」时过滤 dot 开头的隐藏项；
     // 非根目录时在最前插入 '..'（双击返回上一级）
     let shown =
@@ -344,10 +349,11 @@ async function load(p: string, pushBack = true) {
       dirs: shown.filter((x) => x.kind === 'dir' && x.name !== '..').length,
     })
   } catch (e) {
+    if (seq !== loadSeq) return
     entries.value = []
     loadError.value = String(e)
   } finally {
-    loading.value = false
+    if (seq === loadSeq) loading.value = false
   }
 }
 
@@ -358,7 +364,7 @@ function reload() {
 onMounted(async () => {
   if (props.side === 'local') {
     const desktop = await specialDir('desktop').catch(() => '')
-    load(desktop || mockSpecialDirs.desktop || '')
+    load(desktop || mockSpecialDirs.desktop || '', false)
     // 磁盘分区列表（侧栏快捷切换 + 此电脑视图）
     listLocalDir('')
       .then((d) => (drives.value = d))
@@ -368,18 +374,11 @@ onMounted(async () => {
   }
 })
 
-// 远程窗格：会话变为已连接时自动（重新）加载真实目录
+// 远程窗格：会话变为已连接时自动（重新）加载真实目录（保留当前路径，不强行重置为 /root）
 watch(
   () => props.session?.status,
   (st) => {
     if (props.side === 'remote' && st === 'connected') reload()
-  },
-)
-
-watch(
-  () => props.session?.id,
-  () => {
-    if (props.side === 'remote') load('/root', false)
   },
 )
 

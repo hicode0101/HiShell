@@ -53,7 +53,16 @@ const userKeysOpen = ref(false)
 const hotkeysOpen = ref(false)
 const quickOpen = ref(false)
 const quickInfo = ref<{ username: string; host: string; port: number } | null>(null)
-const sftpRef = ref<InstanceType<typeof SftpView>>()
+/** 按 SSH 会话标签 id 索引各自的 SftpView 实例（供工具菜单快捷上传/下载读取当前标签状态） */
+const sftpRefs = new Map<string, InstanceType<typeof SftpView>>()
+function setSftpRef(tabId: string, el: unknown) {
+  if (el) sftpRefs.set(tabId, el as InstanceType<typeof SftpView>)
+  else sftpRefs.delete(tabId)
+}
+function activeSftp(): InstanceType<typeof SftpView> | undefined {
+  const id = sessions.activeTab?.id
+  return id ? sftpRefs.get(id) : undefined
+}
 /** 后端真实版本号（关于界面显示用，随程序集版本走） */
 const appVersion = ref('')
 
@@ -275,7 +284,7 @@ function connectedSession() {
 async function quickUpload() {
   const tab = connectedSession()
   if (!tab) return
-  const remotePath = sftpRef.value?.getRemotePath()
+  const remotePath = activeSftp()?.getRemotePath()
   if (!remotePath) {
     toast(t('main.needConnectedSession'), 'error')
     return
@@ -305,7 +314,7 @@ async function quickUpload() {
 async function quickDownload() {
   const tab = connectedSession()
   if (!tab) return
-  const targets = sftpRef.value?.getRemoteSelection() ?? []
+  const targets = activeSftp()?.getRemoteSelection() ?? []
   if (!targets.length) {
     toast(t('main.noSelectionForDownload'), 'error')
     return
@@ -313,7 +322,7 @@ async function quickDownload() {
   const { open } = await import('@tauri-apps/plugin-dialog')
   const dir = await open({ directory: true, title: t('sftp.download') })
   if (typeof dir !== 'string' || !dir) return
-  const remoteDir = sftpRef.value?.getRemotePath() ?? '/'
+  const remoteDir = activeSftp()?.getRemotePath() ?? '/'
   const items = targets.map((entry) => ({
     sid: tab.sid,
     name: entry.name,
@@ -369,6 +378,8 @@ onMounted(async () => {
 })
 
 const activeTab = computed(() => sessions.activeTab)
+/** 所有 SSH 会话标签：各自保持独立的 SftpView 实例，确保每个标签的本地/远程路径与导航历史互不干扰 */
+const sftpTabs = computed(() => sessions.tabs.filter((t) => t.kind === 'session'))
 
 /** 快捷键一览（与实际实现一致） */
 const hotkeyRows = computed(() => [
@@ -397,24 +408,26 @@ function isHidden(tab: { kind: SessionTab['kind']; viewMode: SessionTab['viewMod
     <TabStrip />
 
     <div class="main-content">
-      <template v-if="activeTab?.kind === 'settings'">
-        <SettingsView />
-      </template>
-      <template v-else-if="activeTab">
-        <SessionToolbar :tab="activeTab" />
-        <div class="pane-area">
-          <!-- 终端/文件视图均保持挂载（v-show 切换），避免 xterm 二次 open 丢内容；
-               本地终端标签没有 SFTP 视图 -->
-          <TerminalPane :tab="activeTab" :class="{ 'view-hidden': isHidden(activeTab) }" />
-          <SftpView
-            v-if="activeTab.kind === 'session'"
-            ref="sftpRef"
-            :tab="activeTab"
-            :class="{ 'view-hidden': activeTab.viewMode !== 'sftp' }"
-          />
-        </div>
-      </template>
-      <div v-else class="empty-state">
+      <SettingsView v-if="activeTab?.kind === 'settings'" />
+      <SessionToolbar v-if="activeTab && activeTab.kind !== 'settings'" :tab="activeTab" />
+      <div v-show="activeTab && activeTab.kind !== 'settings'" class="pane-area">
+        <!-- 终端按激活标签复用挂载（内部由 terminalRegistry 按 tab.id 切换 DOM）；
+             文件视图按 SSH 标签各自独立挂载（v-for + :key），切标签/切设置均不重置各自本地与远程路径 -->
+        <TerminalPane
+          v-if="activeTab && activeTab.kind !== 'settings'"
+          :tab="activeTab"
+          :class="{ 'view-hidden': isHidden(activeTab) }"
+        />
+        <SftpView
+          v-for="tab in sftpTabs"
+          :key="tab.id"
+          :ref="(el) => setSftpRef(tab.id, el)"
+          :tab="tab"
+          :active="activeTab?.id === tab.id && tab.viewMode === 'sftp'"
+          :class="{ 'view-hidden': activeTab?.id !== tab.id || tab.viewMode !== 'sftp' }"
+        />
+      </div>
+      <div v-if="!activeTab" class="empty-state">
         <div class="empty-logo">&gt;_</div>
         <div class="empty-title">{{ t('main.welcome') }}</div>
         <div class="empty-desc">{{ t('main.welcomeDesc') }}</div>

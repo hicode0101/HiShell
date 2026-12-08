@@ -15,7 +15,11 @@ import { formatBytes } from '../../utils/format'
 import { toast, FConfirmDialog } from '../../ui'
 import { t } from '../../i18n'
 
-const props = defineProps<{ tab: SessionTab }>()
+const props = defineProps<{
+  tab: SessionTab
+  /** 当前标签是否正激活且处于 SFTP 视图（多标签各自挂载独立实例时，用于屏蔽隐藏实例响应全局拖放） */
+  active?: boolean
+}>()
 const transfers = useTransfersStore()
 
 /** 覆盖确认（上传/下载目标端存在同名条目时先弹框） */
@@ -256,10 +260,19 @@ watch(
 
 let unlistenDrag: (() => void) | null = null
 
+watch(
+  () => props.active,
+  (v) => {
+    if (!v) setOver(null)
+  },
+)
+
 onMounted(async () => {
   if (!isTauri) return
   try {
     unlistenDrag = await getCurrentWebview().onDragDropEvent((ev) => {
+      // 仅当前激活且显示中的文件视图响应系统拖入，避免其他后台标签的隐藏实例重复触发
+      if (!props.active) return
       const p = ev.payload
       if (p.type === 'leave') {
         setOver(null)
