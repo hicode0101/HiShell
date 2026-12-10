@@ -877,25 +877,29 @@ function paneContextMenu(e: MouseEvent) {
   ])
 }
 
-/* ---------- 收藏常用路径（本地/远程各自独立，持久化于 settings） ----------
+/* ---------- 收藏常用路径（按连接配置分组持久化于 settings，同一配置开出的标签共用） ----------
  * 路径栏末尾星形按钮：当前路径已收藏时呈金色实心；
  * 点击弹出菜单——首项收藏/取消收藏当前路径，下方列出全部收藏，
  * 点击跳转，条目右侧 × 删除（不关菜单，可连续删除）。 */
 
 const settings = useSettingsStore()
 
-const isFav = computed(() => !!path.value && settings.s.sftpFavorites[props.side].includes(path.value))
+/** 收藏桶按连接配置（profileId）分组：无配置标签兜底进 default 桶 */
+const favKey = computed(() => props.session?.profileId || 'default')
+const favList = computed(() => settings.sftpFavoritesOf(favKey.value, props.side))
+
+const isFav = computed(() => !!path.value && favList.value.includes(path.value))
 
 function toggleFavorite() {
   if (!path.value) return
-  const added = settings.toggleSftpFavorite(props.side, path.value)
+  const added = settings.toggleSftpFavorite(favKey.value, props.side, path.value)
   toast(t(added ? 'sftp.favAdded' : 'sftp.favRemoved', { path: path.value }), 'success')
 }
 
 /** 依据当前收藏状态构建菜单（删除条目后就地重建，菜单保持打开） */
 function favoriteMenuItems(): MenuItem[] {
   const side = props.side
-  const list = settings.s.sftpFavorites[side]
+  const list = favList.value
   return [
     {
       label: isFav.value ? t('sftp.favRemove') : t('sftp.favAdd'),
@@ -912,7 +916,7 @@ function favoriteMenuItems(): MenuItem[] {
             title: p,
             onClick: () => load(p),
             onRemove: () => {
-              settings.removeSftpFavorite(side, p)
+              settings.removeSftpFavorite(favKey.value, side, p)
               toast(t('sftp.favRemoved', { path: p }), 'success')
               contextMenuState.items = favoriteMenuItems()
             },

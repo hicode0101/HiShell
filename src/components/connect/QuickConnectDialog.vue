@@ -8,7 +8,7 @@ import { FButton, FComboBox, FDialog, FTextBox, toast } from '../../ui'
 import { useSessionsStore } from '../../stores/sessions'
 import { defaultProfile, type AuthKind, type SshProfile } from '../../api/types'
 import { isTauri } from '../../api/adapter'
-import { profileSave, userKeyList } from '../../api/backend'
+import { profileSaveEphemeral, userKeyList } from '../../api/backend'
 import { isValidHost, isValidPort } from '../../utils/validate'
 import { t } from '../../i18n'
 
@@ -175,8 +175,8 @@ async function connectNow() {
   if (!validate()) return
   busy.value = true
   try {
-    // 临时配置照常入库（后端连接按 id 读取凭据），temporary 使其不出现在任何列表
-    const saved = await profileSave(buildProfile(), secrets())
+    // 临时配置仅存后端内存（不写 profiles.json / 凭据库），关标签即消失
+    const saved = await profileSaveEphemeral(buildProfile(), secrets())
     sessions.createSession(JSON.parse(JSON.stringify(saved)))
     emit('update:open', false)
     reset()

@@ -141,6 +141,8 @@ export interface SessionTab {
   title: string
   address: string
   profileId?: string
+  /** 快速连接临时会话：配置与凭据仅存后端内存，收藏不落盘，关标签即全部消失 */
+  ephemeral?: boolean
   /** 后端会话 id（tauri 环境，SSH 会话） */
   sid?: number
   /** 后端本地终端 id（tauri 环境，本地终端标签） */

@@ -10,6 +10,7 @@ const settings = useSettingsStore()
 
 onMounted(() => {
   settings.applyToDocument()
+  settings.initSftpFavorites()
   initGlobalEvents()
   // Mica/Acrylic 仅在 Windows 生效；mac/linux 保持不透明背景
   if (isTauri && isWindows) {

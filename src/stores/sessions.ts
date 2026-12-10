@@ -1,10 +1,11 @@
 /** 会话标签状态：多标签、激活、视图模式、连接状态机（tauri 真实连接 / mock 模拟） */
 import { defineStore } from 'pinia'
 import { isTauri } from '../api/adapter'
-import { localStart, localStop, protoStop, serialOpen, sshConnect, sshDisconnect, sshDuplicateChannel, telnetOpen } from '../api/backend'
+import { localStart, localStop, profileRemoveEphemeral, protoStop, serialOpen, sshConnect, sshDisconnect, sshDuplicateChannel, telnetOpen } from '../api/backend'
 import { writeConnectingBanner } from '../components/terminal/terminalRegistry'
 import type { SessionTab, SerialOpenOpts, SshProfile, TelnetOpenOpts, ViewMode } from '../api/types'
 import { t } from '../i18n'
+import { useSettingsStore } from './settings'
 
 let nextId = 1
 
@@ -77,10 +78,13 @@ export const useSessionsStore = defineStore('sessions', {
     },
     /** 从 profile 建立会话标签：tauri 走 ssh_connect（事件驱动状态），浏览器 mock 延迟置连 */
     createSession(profile: SshProfile): SessionTab {
+      // 快速连接临时配置：收藏只留内存（markEphemeralFavKey），关标签时随配置一起消失
+      if (profile.temporary) useSettingsStore().markEphemeralFavKey(profile.id)
       const raw = makeTab({
         title: profile.name || profile.host,
         address: `ssh://${profile.username}@${profile.host}:${profile.port}`,
         profileId: profile.id,
+        ephemeral: profile.temporary === true,
         status: 'connecting',
       })
       this.tabs.push(raw)
@@ -125,6 +129,7 @@ export const useSessionsStore = defineStore('sessions', {
         title: src.title,
         address: src.address,
         profileId: src.profileId,
+        ephemeral: src.ephemeral,
         status: 'connecting',
       })
       this.tabs.push(raw)
@@ -149,8 +154,8 @@ export const useSessionsStore = defineStore('sessions', {
     },
     /**
      * 重连：复用标签，重置后端会话。
-     * 快速连接的临时配置只存在于后端磁盘（profile_list 会过滤 temporary），
-     * 前端列表查不到——这里必须直接凭 profileId 连接，由后端按 id 读盘校验。
+     * 快速连接的临时配置只存在于后端内存（profile_list 会过滤 temporary），
+     * 前端列表查不到——这里必须直接凭 profileId 连接，由后端按 id 解析（内存表优先）。
      * 失败时先把状态/原因落到标签上，再把错误抛给调用方做可见提示。
      */
     async reconnect(tabId: string) {
@@ -372,6 +377,13 @@ export const useSessionsStore = defineStore('sessions', {
       const t = this.tabs.find((x) => x.id === id)
       if (t && title.trim()) t.title = title.trim()
     },
+    /** 快速连接临时配置：当没有任何标签再使用它时，内存中的配置/凭据/收藏一并清除（关标签即消失） */
+    cleanupEphemeral(tab: SessionTab) {
+      if (!tab.ephemeral || !tab.profileId) return
+      if (this.tabs.some((t) => t.profileId === tab.profileId)) return
+      useSettingsStore().removeSftpFavoritesFor(tab.profileId)
+      profileRemoveEphemeral(tab.profileId).catch(() => {})
+    },
     closeTab(id: string) {
       const idx = this.tabs.findIndex((t) => t.id === id)
       if (idx < 0) return
@@ -388,18 +400,25 @@ export const useSessionsStore = defineStore('sessions', {
       }
       const wasActive = this.activeTabId === id
       this.tabs.splice(idx, 1)
+      this.cleanupEphemeral(tab)
       if (wasActive) {
         const next = this.tabs[Math.min(idx, this.tabs.length - 1)]
         this.activeTabId = next?.id ?? ''
       }
     },
     closeOthers(id: string) {
+      const removed = this.tabs.filter((t) => t.id !== id && t.kind !== 'settings')
       this.tabs = this.tabs.filter((t) => t.id === id || t.kind === 'settings')
       this.activeTabId = id
+      for (const tab of removed) this.cleanupEphemeral(tab)
     },
     closeToRight(id: string) {
       const idx = this.tabs.findIndex((t) => t.id === id)
-      if (idx >= 0) this.tabs = this.tabs.slice(0, idx + 1)
+      if (idx >= 0) {
+        const removed = this.tabs.slice(idx + 1)
+        this.tabs = this.tabs.slice(0, idx + 1)
+        for (const tab of removed) this.cleanupEphemeral(tab)
+      }
       if (!this.tabs.find((t) => t.id === this.activeTabId)) {
         this.activeTabId = this.tabs[this.tabs.length - 1]?.id ?? ''
       }

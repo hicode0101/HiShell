@@ -17,8 +17,9 @@ pub struct PromptAnswer {
 /// 发起连接：返回会话 id（连接过程异步，状态经 ssh-status 事件推送）
 #[tauri::command]
 pub async fn ssh_connect(app: AppHandle, sessions: State<'_, Sessions>, profile_id: String) -> Result<u32, String> {
+    // 内存临时配置（快速连接）优先，其次磁盘 profiles.json
     let profile =
-        profile_store::by_id(&profile_id).ok_or_else(|| format!("连接配置不存在: {profile_id}"))?;
+        profile_store::resolve(&profile_id).ok_or_else(|| format!("连接配置不存在: {profile_id}"))?;
     Ok(ssh::spawn_connect(app, sessions.0.clone(), profile))
 }
 

@@ -4,6 +4,7 @@ import { isTauri } from '../api/adapter'
 import { profileDelete as apiProfileDelete, profileList, profileReorder, profileSave, type ProfileSecretsIn } from '../api/backend'
 import { mockProfileStore } from '../api/mock'
 import { defaultProfile, type ProxyConfig, type SshProfile } from '../api/types'
+import { useSettingsStore } from './settings'
 
 export const useProfilesStore = defineStore('profiles', {
   state: () => ({
@@ -62,6 +63,8 @@ export const useProfilesStore = defineStore('profiles', {
       if (isTauri) await apiProfileDelete(id).catch(() => {})
       mockProfileStore.remove(id)
       this.profiles = this.profiles.filter((p) => p.id !== id)
+      // 清掉该配置名下的文件栏收藏，避免残留孤儿数据
+      useSettingsStore().removeSftpFavoritesFor(id)
     },
     /** 会话管理器拖拽排序：本地立即交换，拖完由 persistOrder 持久化 */
     moveRow(from: number, to: number) {

@@ -18,10 +18,9 @@ use tauri::{AppHandle, Emitter};
 use tokio::sync::mpsc;
 
 use crate::error::{AppError, AppResult};
-use crate::profile_store::{self, ForwardRule, Profile};
-use crate::secrets;
+use crate::profile_store::Profile;
 
-use manager::{SessionHandle, SessionShared, SshHandler};
+use manager::{SessionHandle, SessionShared};
 
 /// 全局会话管理器（tauri State）
 pub struct Sessions(pub Arc<SessionManager>);
@@ -51,8 +50,6 @@ pub fn spawn_connect(app: AppHandle, mgr: Arc<SessionManager>, profile: Profile)
 }
 
 async fn run_session(app: AppHandle, mgr: Arc<SessionManager>, sid: u32, profile: Profile) -> AppResult<()> {
-    let bundle = secrets::get(&profile.id).unwrap_or_default();
-
     let app_for_emit = app.clone();
     let shared = Arc::new(SessionShared {
         sid,
@@ -170,7 +167,7 @@ pub async fn open_shell_alias(
             return Err(AppError::msg("会话未连接"));
         }
     }
-    let term = crate::profile_store::by_id(&parent.profile_id)
+    let term = crate::profile_store::resolve(&parent.profile_id)
         .map(|p| p.term)
         .unwrap_or_else(|| "xterm-256color".into());
 

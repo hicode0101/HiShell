@@ -8,6 +8,7 @@ pub mod mcp;
 pub mod profiles;
 pub mod proto;
 pub mod sftp;
+pub mod sftp_favorites;
 pub mod serial;
 pub mod ssh;
 pub mod telnet;

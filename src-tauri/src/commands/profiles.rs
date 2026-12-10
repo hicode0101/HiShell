@@ -31,6 +31,18 @@ fn profile_save_impl(profile: Profile, secrets: Option<SecretsIn>) -> AppResult<
     profile_store::upsert_with_secrets(profile, &secrets.unwrap_or_default())
 }
 
+/// 快速连接：临时配置仅存内存（不写 profiles.json / 系统凭据库），关标签或退应用即消失
+#[tauri::command]
+pub fn profile_save_ephemeral(profile: Profile, secrets: Option<SecretsIn>) -> Result<Profile, String> {
+    Ok(profile_store::put_ephemeral(profile, &secrets.unwrap_or_default()))
+}
+
+/// 删除内存临时配置（最后一个使用它的标签关闭时调用），返回是否确有删除
+#[tauri::command]
+pub fn profile_remove_ephemeral(id: String) -> Result<bool, String> {
+    Ok(profile_store::remove_ephemeral(&id))
+}
+
 #[tauri::command]
 pub fn profile_delete(id: String) -> Result<(), String> {
     profile_store::delete(&id).map_err(|e| e.to_string())

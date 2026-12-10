@@ -1,6 +1,10 @@
-//! 连接配置存储：profiles.json（含默认种子），凭据字段剥离至 secrets 模块（OS 钥匙串）
+//! 连接配置存储：profiles.json（含默认种子），凭据字段剥离至 secrets 模块（OS 钥匙串）。
+//! 快速连接的临时配置走内存注册表（ephemeral），不落任何磁盘/系统存储。
 
+use once_cell::sync::Lazy;
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
+use std::sync::Mutex;
 
 use crate::error::AppResult;
 use crate::paths;
@@ -274,9 +278,9 @@ pub fn delete(id: &str) -> AppResult<()> {
 }
 
 /// 清理全部历史临时配置（含其在 OS 凭据管理器中的凭据），返回清理条数。
-/// 快速连接每次连接都会落盘一份 temporary 配置且对列表隐藏，反复使用会无限累积。
-/// 调用时机：应用启动完成后（后台任务）——此刻不存在任何会话标签，
-/// 删除全部 temporary 必然安全；本次运行中新产生的临时配置不受影响，留待下次启动清理。
+/// 旧版快速连接曾把 temporary 配置落盘 profiles.json 且对列表隐藏，反复使用会无限累积；
+/// 新版临时配置只存内存不再落盘，此函数仅用于清理历史遗留。
+/// 调用时机：应用启动完成后（后台任务）——此刻不存在任何会话标签，删除全部 temporary 必然安全。
 pub fn purge_temporary() -> usize {
     let list = load();
     let removed: Vec<String> = list
@@ -329,7 +333,7 @@ pub fn resolve_chain(profile: &Profile, depth: usize) -> AppResult<Vec<Profile>>
     }
     match &profile.proxy {
         ProxyConfig::Jump { profile_id } => {
-            let jump = by_id(profile_id)
+            let jump = resolve(profile_id)
                 .ok_or_else(|| crate::error::AppError::msg(format!("跳板机配置不存在: {profile_id}")))?;
             let mut chain = resolve_chain(&jump, depth + 1)?;
             chain.push(profile.clone());
@@ -337,4 +341,69 @@ pub fn resolve_chain(profile: &Profile, depth: usize) -> AppResult<Vec<Profile>>
         }
         _ => Ok(vec![profile.clone()]),
     }
+}
+
+/* ---------- 快速连接临时配置：仅存内存，关标签/退应用即消失 ---------- */
+
+/// 内存临时配置表：id → (配置, 明文凭据)。profiles.json / 系统凭据库均不写。
+static EPHEMERAL: Lazy<Mutex<BTreeMap<String, (Profile, secrets::ProfileSecrets)>>> =
+    Lazy::new(|| Mutex::new(BTreeMap::new()));
+
+/// 写入一条内存临时配置（凭据明文仅保存在内存），返回标记 temporary 的配置
+pub fn put_ephemeral(mut profile: Profile, secrets_in: &SecretsIn) -> Profile {
+    profile.temporary = true;
+    profile.password.clear();
+    profile.private_key_passphrase.clear();
+    let mut bundle = secrets::ProfileSecrets::default();
+    if let Some(p) = &secrets_in.password {
+        bundle.password = Some(p.clone());
+    }
+    if let Some(p) = &secrets_in.passphrase {
+        bundle.passphrase = Some(p.clone());
+    }
+    if let Some(p) = &secrets_in.proxy_password {
+        bundle.proxy_password = Some(p.clone());
+    }
+    profile.has_stored_password = bundle.password.is_some();
+    profile.has_stored_passphrase = bundle.passphrase.is_some();
+    EPHEMERAL
+        .lock()
+        .unwrap()
+        .insert(profile.id.clone(), (profile.clone(), bundle));
+    profile
+}
+
+/// 按 id 解析配置：内存临时表优先，其余查磁盘
+pub fn resolve(id: &str) -> Option<Profile> {
+    if let Some((p, _)) = EPHEMERAL.lock().unwrap().get(id) {
+        return Some(p.clone());
+    }
+    by_id(id)
+}
+
+/// 按 id 解析凭据包：内存临时表优先，其余走系统凭据库
+pub fn resolve_secrets(id: &str) -> secrets::ProfileSecrets {
+    if let Some((_, s)) = EPHEMERAL.lock().unwrap().get(id) {
+        return s.clone();
+    }
+    secrets::get(id).unwrap_or_default()
+}
+
+/// 删除一条内存临时配置（最后一个使用它的标签关闭时调用），返回是否确有删除
+pub fn remove_ephemeral(id: &str) -> bool {
+    EPHEMERAL.lock().unwrap().remove(id).is_some()
+}
+
+/// 临时配置的“记住密码”：仅更新内存凭据，绝不写系统凭据库
+pub fn remember_ephemeral_password(id: &str, password: &str) {
+    let mut guard = EPHEMERAL.lock().unwrap();
+    if let Some((p, bundle)) = guard.get_mut(id) {
+        bundle.password = Some(password.to_string());
+        p.has_stored_password = true;
+    }
+}
+
+/// 配置是否为内存临时配置
+pub fn is_ephemeral(id: &str) -> bool {
+    EPHEMERAL.lock().unwrap().contains_key(id)
 }

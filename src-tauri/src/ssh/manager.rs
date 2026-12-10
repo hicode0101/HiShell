@@ -19,7 +19,7 @@ use tokio::sync::{oneshot, Mutex as AsyncMutex};
 
 use crate::error::{AppError, AppResult};
 use crate::known_hosts::KnownHosts;
-use crate::profile_store::{self, Profile};
+use crate::profile_store::Profile;
 use crate::profile_store::resolve_chain;
 use crate::secrets;
 
@@ -522,10 +522,15 @@ async fn auth_password(
             .filter(|s| !s.is_empty())
             .map(|p| {
                 if v.get("rememberPassword").and_then(|x| x.as_bool()).unwrap_or(false) {
-                    let mut bundle = secrets::get(&shared.profile_id).unwrap_or_default();
-                    bundle.password = Some(p.to_string());
-                    let _ = secrets::set(&shared.profile_id, &bundle);
-                    let _ = crate::profile_store::mark_stored_password(&shared.profile_id);
+                    if crate::profile_store::is_ephemeral(&shared.profile_id) {
+                        // 快速连接临时配置：密码只留在内存，绝不落系统凭据库
+                        crate::profile_store::remember_ephemeral_password(&shared.profile_id, p);
+                    } else {
+                        let mut bundle = secrets::get(&shared.profile_id).unwrap_or_default();
+                        bundle.password = Some(p.to_string());
+                        let _ = secrets::set(&shared.profile_id, &bundle);
+                        let _ = crate::profile_store::mark_stored_password(&shared.profile_id);
+                    }
                     crate::logger::log(&format!("profile={} 记住密码已更新", shared.profile_id));
                 }
                 *shared.password.lock().unwrap() = Some(p.to_string());
@@ -622,7 +627,7 @@ pub async fn connect_and_auth(shared: Arc<SessionShared>, profile: Profile) -> A
 
     for (idx, hop) in chain.iter().enumerate() {
         let is_final = idx + 1 == total;
-        let hop_secrets = secrets::get(&hop.id).unwrap_or_default();
+        let hop_secrets = crate::profile_store::resolve_secrets(&hop.id);
 
         let transport = if idx == 0 {
             crate::ssh::transport::connect_transport(hop, None).await?

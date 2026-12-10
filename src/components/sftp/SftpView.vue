@@ -307,6 +307,7 @@ onUnmounted(() => {
       <FilePane
         ref="leftPane"
         side="local"
+        :session="tab"
         :style="{ width: `calc(${splitRatio * 100}% - 5px)` }"
         @transfer-request="onTransfer"
         @counts-changed="(c) => (leftCount = c)"

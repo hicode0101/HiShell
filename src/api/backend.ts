@@ -171,6 +171,17 @@ export async function profileSave(profile: SshProfile, secrets?: ProfileSecretsI
   return profile
 }
 
+/** 快速连接专用：临时配置仅存后端内存（不写 profiles.json / 凭据库），关标签或退应用即消失 */
+export async function profileSaveEphemeral(profile: SshProfile, secrets?: ProfileSecretsIn): Promise<SshProfile> {
+  if (isTauri) return tauriInvoke<SshProfile>('profile_save_ephemeral', { profile, secrets: secrets ?? null })
+  return profile
+}
+
+/** 删除内存临时配置（最后一个使用它的标签关闭时调用） */
+export async function profileRemoveEphemeral(id: string): Promise<void> {
+  if (isTauri) return tauriInvoke<void>('profile_remove_ephemeral', { id })
+}
+
 /** 按给定 id 顺序重排连接配置 */
 export async function profileReorder(ids: string[]): Promise<void> {
   if (isTauri) return tauriInvoke<void>('profile_reorder', { ids })
@@ -592,6 +603,19 @@ export async function localSessionList(): Promise<LocalTermSession[]> {
 
 export async function localSessionSave(items: LocalTermSession[]): Promise<void> {
   return tauriInvoke<void>('local_session_save', { items })
+}
+
+/* ==================== 文件栏收藏路径（按连接配置分组，存 sftp_favorites.json） ==================== */
+
+/** 单个连接配置名下的收藏：本地 / 远程各自独立 */
+export type SftpFavoriteSides = { local: string[]; remote: string[] }
+
+export async function sftpFavoritesGet(): Promise<Record<string, SftpFavoriteSides>> {
+  return tauriInvoke<Record<string, SftpFavoriteSides>>('sftp_favorites_get')
+}
+
+export async function sftpFavoritesSet(items: Record<string, SftpFavoriteSides>): Promise<void> {
+  return tauriInvoke<void>('sftp_favorites_set', { items })
 }
 
 /* ==================== MCP Server ==================== */
