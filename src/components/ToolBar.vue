@@ -3,14 +3,72 @@ import { ref } from 'vue'
 import { useSessionsStore } from '../stores/sessions'
 import { parseQuickConnect } from '../stores/profiles'
 import { isValidHost } from '../utils/validate'
-import { toast } from '../ui'
+import { showContextMenu, toast } from '../ui'
+import type { MenuItem } from '../ui'
 import { t } from '../i18n'
 
 const sessions = useSessionsStore()
 const quickInput = ref('')
+const addrEl = ref<HTMLInputElement | null>(null)
 
 function emit(name: string) {
   window.dispatchEvent(new CustomEvent('hishell-command', { detail: name }))
+}
+
+/** 程序化改输入框值并同步 v-model（派发 input 事件），随后恢复光标 */
+function setAddrValue(el: HTMLInputElement, value: string, caret: number) {
+  el.value = value
+  el.dispatchEvent(new Event('input', { bubbles: true }))
+  el.focus()
+  el.setSelectionRange(caret, caret)
+}
+
+/** 快速连接输入框右键菜单：全选 / 复制 / 粘贴 / 删除 */
+function addrContextMenu(e: MouseEvent) {
+  const el = addrEl.value
+  if (!el) return
+  e.preventDefault()
+  const value = el.value
+  const sel =
+    el.selectionStart !== null && el.selectionEnd !== null && el.selectionStart !== el.selectionEnd
+      ? el.value.slice(el.selectionStart, el.selectionEnd)
+      : ''
+  const items: MenuItem[] = [
+    { label: t('menus.selectAll'), icon: 'edit', disabled: !value, onClick: () => el.select() },
+    {
+      label: t('menus.copy'),
+      icon: 'copy',
+      disabled: !value,
+      onClick: () => navigator.clipboard.writeText(sel || value).catch(() => {}),
+    },
+    {
+      label: t('menus.paste'),
+      icon: 'paste',
+      onClick: () => {
+        navigator.clipboard
+          .readText()
+          .then((text) => {
+            if (!text) return
+            const s = el.selectionStart ?? value.length
+            const e2 = el.selectionEnd ?? value.length
+            setAddrValue(el, value.slice(0, s) + text + value.slice(e2), s + text.length)
+          })
+          .catch(() => {})
+      },
+    },
+    {
+      label: t('common.delete'),
+      icon: 'trash',
+      disabled: !value,
+      onClick: () => {
+        const s = el.selectionStart ?? 0
+        const e2 = el.selectionEnd ?? 0
+        if (s !== e2) setAddrValue(el, value.slice(0, s) + value.slice(e2), s)
+        else setAddrValue(el, '', 0)
+      },
+    },
+  ]
+  showContextMenu(e, items)
 }
 
 /** 归一化：去所有空白、IPv6 去方括号、转小写 */
@@ -111,11 +169,13 @@ function quickConnect() {
         <rect x="5" y="9" width="10" height="7.5" rx="1.5" /><path d="M7.5 9V7a2.5 2.5 0 0 1 5 0v2" />
       </svg>
       <input
+        ref="addrEl"
         v-model="quickInput"
         class="addr-input"
         :placeholder="t('toolbar.quickConnectPlaceholder')"
         spellcheck="false"
         @keydown.enter="quickConnect"
+        @contextmenu.prevent="addrContextMenu"
       />
     </div>
 
