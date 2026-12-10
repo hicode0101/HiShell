@@ -37,6 +37,12 @@ pub fn profile_save_ephemeral(profile: Profile, secrets: Option<SecretsIn>) -> R
     Ok(profile_store::put_ephemeral(profile, &secrets.unwrap_or_default()))
 }
 
+/// 读取内存临时配置（复制会话等需要完整配置对象的场景）
+#[tauri::command]
+pub fn profile_get_ephemeral(id: String) -> Result<Option<Profile>, String> {
+    Ok(profile_store::get_ephemeral(&id))
+}
+
 /// 删除内存临时配置（最后一个使用它的标签关闭时调用），返回是否确有删除
 #[tauri::command]
 pub fn profile_remove_ephemeral(id: String) -> Result<bool, String> {

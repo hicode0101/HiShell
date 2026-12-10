@@ -17,6 +17,49 @@ HOST, PORT = "127.0.0.1", 2222
 USER, PASSWORD = "root", "root123"
 
 
+class WinHomeSFTP(paramiko.SFTPServerInterface):
+    """模拟非 root 服务器的最小 os 实现：
+    - realpath(".") 返回进程 CWD 当"主目录"（该目录下没有 /root）
+    - list/stat 用真实文件系统（列目录测试够用；打开/写文件未实现）"""
+
+    def canonicalize(self, path):
+        if path in (".", ""):
+            import os
+
+            return os.getcwd()
+        return path
+
+    def _real(self, path):
+        import os
+
+        return path
+
+    def list_folder(self, path):
+        import os
+
+        p = self._real(path)
+        out = []
+        for name in os.listdir(p):
+            full = os.path.join(p, name)
+            try:
+                attr = paramiko.SFTPAttributes.from_stat(os.stat(full))
+            except OSError:
+                continue
+            attr.filename = name
+            out.append(attr)
+        return out
+
+    def stat(self, path):
+        import os
+
+        return paramiko.SFTPAttributes.from_stat(os.stat(self._real(path)))
+
+    def lstat(self, path):
+        import os
+
+        return paramiko.SFTPAttributes.from_stat(os.lstat(self._real(path)))
+
+
 class ServerInterface(paramiko.ServerInterface):
     def check_channel_request(self, kind, chanid):
         if kind == "session":
@@ -42,6 +85,15 @@ class ServerInterface(paramiko.ServerInterface):
 
     def check_channel_shell_request(self, channel):
         return True
+
+    def check_channel_subsystem_request(self, channel, name):
+        # 提供 SFTP 子系统，供文件栏端到端测试
+        if name == "sftp":
+            # 必须保持引用，否则被 GC 后通道立即关闭（客户端表现为 Garbage packet）
+            self._sftp = paramiko.SFTPServer(channel, name, self, sftp_si=WinHomeSFTP)
+            self._sftp.start()
+            return True
+        return False
 
 
 def handle_client(sock, addr):

@@ -177,6 +177,12 @@ export async function profileSaveEphemeral(profile: SshProfile, secrets?: Profil
   return profile
 }
 
+/** 读取内存临时配置（复制会话需要完整配置对象；临时配置不在 profileList 里） */
+export async function profileGetEphemeral(id: string): Promise<SshProfile | undefined> {
+  if (isTauri) return tauriInvoke<SshProfile | undefined>('profile_get_ephemeral', { id })
+  return undefined
+}
+
 /** 删除内存临时配置（最后一个使用它的标签关闭时调用） */
 export async function profileRemoveEphemeral(id: string): Promise<void> {
   if (isTauri) return tauriInvoke<void>('profile_remove_ephemeral', { id })
@@ -616,6 +622,13 @@ export async function sftpFavoritesGet(): Promise<Record<string, SftpFavoriteSid
 
 export async function sftpFavoritesSet(items: Record<string, SftpFavoriteSides>): Promise<void> {
   return tauriInvoke<void>('sftp_favorites_set', { items })
+}
+
+/* ==================== 远程文件栏路径辅助 ==================== */
+
+/** 登录用户主目录（SFTP realpath "."）：远程文件栏初始目录 */
+export async function sftpHome(sid: number): Promise<string> {
+  return tauriInvoke<string>('sftp_home', { sid })
 }
 
 /* ==================== MCP Server ==================== */

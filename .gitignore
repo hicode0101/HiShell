@@ -1,9 +1,13 @@
 node_modules
 dist
 src-tauri/target
+src-tauri/target-e2e
 *.local
 .DS_Store
 
 src-tauri/icons/ios
 src-tauri/icons/android
+
+# 本地 GUI 端到端调试脚本与临时 WebView2 配置目录（一次性工具，不入库）
+.e2e
 

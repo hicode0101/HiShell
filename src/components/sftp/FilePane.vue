@@ -30,6 +30,7 @@ import {
 } from '../../api/backend'
 import { isTauri } from '../../api/adapter'
 import { joinLocalPath } from '../../api/localpath'
+import { sftpHome } from '../../api/backend'
 import { useSettingsStore } from '../../stores/settings'
 import { formatBytes, formatTime, fileKindLabel } from '../../utils/format'
 import { t } from '../../i18n'
@@ -321,12 +322,15 @@ async function load(p: string, pushBack = true) {
   loading.value = true
   selected.value = new Set()
   typeaheadBuf = ''
+  const realRemote =
+    props.side === 'remote' && isTauri && props.session?.sid !== undefined && props.session?.status === 'connected'
   try {
     const list =
       props.side === 'local'
         ? await listLocalDir(p)
         : await listRemoteDir(props.session?.sid, p, props.session?.status === 'connected')
     if (seq !== loadSeq) return
+    if (realRemote) remoteRealLoaded = true
     // 远程面板：未勾选「显示隐藏」时过滤 dot 开头的隐藏项；
     // 非根目录时在最前插入 '..'（双击返回上一级）
     let shown =
@@ -357,8 +361,27 @@ async function load(p: string, pushBack = true) {
   }
 }
 
-function reload() {
-  load(path.value, false)
+async function reload() {
+  await load(await remoteStartDir(), false)
+}
+
+/** 远程是否已完成过一次真实（非 mock）目录加载：没有之前，起始目录一律重新解析主目录 */
+let remoteRealLoaded = false
+
+/**
+ * 远程起始目录：真实加载过的记忆路径 → 登录用户主目录（SFTP realpath "."）→ /root 兜底。
+ * 不能硬编码 /root：非 root 登录时该目录不存在，初始加载失败会把 path 卡在空串
+ * （窗格显示「此电脑」+「读取目录失败: : 文件或目录不存在」，且无任何恢复路径）。
+ * 连接前 mock 占位给出的路径也不算数（/root 是假数据），连上后仍以主目录为准。
+ */
+async function remoteStartDir(): Promise<string> {
+  if (path.value && remoteRealLoaded) return path.value
+  const sid = props.session?.sid
+  if (isTauri && sid !== undefined) {
+    const home = await sftpHome(sid).catch(() => '')
+    if (home) return home.replace(/\/+$/, '') || '/'
+  }
+  return '/root'
 }
 
 onMounted(async () => {
@@ -369,12 +392,16 @@ onMounted(async () => {
     listLocalDir('')
       .then((d) => (drives.value = d))
       .catch(() => {})
+  } else if (props.session?.sid !== undefined && props.session?.status === 'connected') {
+    // 晚挂载（如复制SSH隧道出的标签，挂载时连接已就绪）：直接以主目录做真实首载
+    load(await remoteStartDir(), false)
   } else {
+    // 连接尚未就绪：先以 /root 占位（mock 数据），连接建立后由 status watch 接管
     load('/root', false)
   }
 })
 
-// 远程窗格：会话变为已连接时自动（重新）加载真实目录（保留当前路径，不强行重置为 /root）
+// 远程窗格：会话变为已连接时自动（重新）加载真实目录；尚未真实加载过时回退登录主目录
 watch(
   () => props.session?.status,
   (st) => {

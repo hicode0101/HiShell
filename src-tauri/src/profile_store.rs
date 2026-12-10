@@ -381,6 +381,11 @@ pub fn resolve(id: &str) -> Option<Profile> {
     by_id(id)
 }
 
+/// 仅读取内存临时配置（磁盘配置走 by_id）
+pub fn get_ephemeral(id: &str) -> Option<Profile> {
+    EPHEMERAL.lock().unwrap().get(id).map(|(p, _)| p.clone())
+}
+
 /// 按 id 解析凭据包：内存临时表优先，其余走系统凭据库
 pub fn resolve_secrets(id: &str) -> secrets::ProfileSecrets {
     if let Some((_, s)) = EPHEMERAL.lock().unwrap().get(id) {

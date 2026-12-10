@@ -53,6 +53,14 @@ pub async fn sftp_list(sessions: tauri::State<'_, Sessions>, sid: u32, path: Str
     Ok(entries.into_iter().map(|e| map_entry(&e)).collect())
 }
 
+/// 解析登录用户主目录（SFTP realpath "."）：文件栏初始目录用它，不再硬编码 /root
+#[tauri::command]
+pub async fn sftp_home(sessions: tauri::State<'_, Sessions>, sid: u32) -> Result<String, String> {
+    let Some(session) = sessions.0.get(sid) else { return Err("会话不存在".into()) };
+    let sftp = ssh::get_sftp(&session).await.map_err(|e| e.to_string())?;
+    sftp.canonicalize(".").await.map_err(|e| ssh::sftp_error("解析主目录", ".", e))
+}
+
 #[tauri::command]
 pub async fn sftp_mkdir(sessions: tauri::State<'_, Sessions>, sid: u32, path: String) -> Result<(), String> {
     let Some(session) = sessions.0.get(sid) else { return Err("会话不存在".into()) };

@@ -2,6 +2,7 @@
 import { ref } from 'vue'
 import { useSessionsStore } from '../stores/sessions'
 import { useProfilesStore } from '../stores/profiles'
+import { profileGetEphemeral } from '../api/backend'
 import { showContextMenu } from '../ui'
 import { t } from '../i18n'
 import type { SessionTab } from '../api/types'
@@ -126,10 +127,12 @@ function tabContextMenu(e: MouseEvent, tab: SessionTab) {
   ])
 }
 
-/** 复制会话：再开一个同服务器的新连接（复用同一配置与已存凭据，无需重新输入密码） */
-function duplicateTab(tab: SessionTab) {
+/** 复制会话：再开一个同服务器的新连接（复用同一配置与已存凭据，无需重新输入密码）。
+ * 快速连接的临时配置不在 profileList 里，回退从后端内存表取。 */
+async function duplicateTab(tab: SessionTab) {
   if (tab.kind !== 'session' || !tab.profileId) return
-  const p = profiles.byId(tab.profileId)
+  let p = profiles.byId(tab.profileId)
+  if (!p) p = await profileGetEphemeral(tab.profileId).catch(() => undefined)
   if (!p) return
   sessions.createSession(JSON.parse(JSON.stringify(p)))
 }
