@@ -32,6 +32,8 @@ import { isTauri } from '../../api/adapter'
 import { joinLocalPath } from '../../api/localpath'
 import { sftpHome } from '../../api/backend'
 import { useSettingsStore } from '../../stores/settings'
+import { useTransfersStore } from '../../stores/transfers'
+import { onRmDoneFor, type DeleteDoneEvent } from '../../stores/events'
 import { formatBytes, formatTime, fileKindLabel } from '../../utils/format'
 import { t } from '../../i18n'
 import { FButton, FIcon, FTextBox, FDialog, showContextMenu, contextMenuState, toast, useColResize } from '../../ui'
@@ -42,6 +44,8 @@ const props = defineProps<{
   side: 'local' | 'remote'
   session?: SessionTab
 }>()
+
+const transfersStore = useTransfersStore()
 
 /** 窗格状态点：本地恒绿；远程跟随连接状态（避免断开后仍亮绿灯误导） */
 const dotStatus = computed(() => {
@@ -193,6 +197,23 @@ async function applyNewFolder() {
 }
 
 async function applyDelete() {
+  // 远程（真实通道）：走后台删除——确认框立即关闭，任务进传输队列展示「已删 N 项」，
+  // 大目录删除不再阻塞界面；完成事件命中当前目录时自动刷新（见 onRmDoneEvent）
+  if (props.side === 'remote' && isTauri && props.session?.sid !== undefined && props.session.status === 'connected') {
+    dialog.value = null
+    const sid = props.session.sid
+    const targets = deleteTargets.value
+    toast(t('sftp.rmStartedToast', { n: targets.length }), 'success')
+    for (const entry of targets) {
+      try {
+        await transfersStore.startRm(sid, targetPath(entry), entry.name)
+      } catch (e) {
+        toast(String(e), 'error')
+      }
+    }
+    return
+  }
+  // 本地 / 浏览器 mock 预览：保持同步等待（本地删除快，完成即刷新）
   dialogBusy.value = true
   try {
     for (const entry of deleteTargets.value) {
@@ -214,6 +235,49 @@ async function applyDelete() {
     dialogBusy.value = false
   }
 }
+
+/* ---------- 后台删除完成：命中本窗格浏览目录时刷新 + 提示 ---------- */
+
+function normRemotePath(p: string): string {
+  return p.replace(/\/+$/, '') || '/'
+}
+
+/** 删除目标是否影响当前浏览目录（目标在当前目录内 / 当前目录在被删子树内） */
+function affectedByDelete(delPath: string, cur: string): boolean {
+  const d = normRemotePath(delPath)
+  const c = normRemotePath(cur)
+  return c === d || c.startsWith(d + '/') || d.startsWith(c + '/')
+}
+
+function onRmDoneEvent(e: DeleteDoneEvent) {
+  if (!affectedByDelete(e.path, path.value)) return
+  // 浏览中的目录正处于被删子树内：回退到被删目录的父目录，避免停留在已消失的路径上
+  if (normRemotePath(path.value).startsWith(normRemotePath(e.path) + '/')) {
+    const d = normRemotePath(e.path)
+    const parent = d.slice(0, d.lastIndexOf('/')) || '/'
+    load(parent, false)
+  } else {
+    reload()
+  }
+  if (e.ok) {
+    toast(e.deleted > 0 ? t('sftp.rmDoneToast', { n: e.deleted }) : t('sftp.rmDoneToastGeneric'), 'success')
+  } else if (e.error && e.error.includes('取消')) {
+    toast(t('sftp.rmCancelledToast', { n: e.deleted }), 'info')
+  } else {
+    toast(e.error ?? t('sftp.rmDoneFailed'), 'error')
+  }
+}
+
+/** 按会话 sid 订阅后台删除完成（tab 复用导致 sid 变化时重新绑定） */
+const unlistenRmDone = ref<(() => void) | null>(null)
+function bindRmDone() {
+  unlistenRmDone.value?.()
+  unlistenRmDone.value = null
+  if (props.side === 'remote' && props.session?.sid !== undefined) {
+    unlistenRmDone.value = onRmDoneFor(props.session.sid, onRmDoneEvent)
+  }
+}
+watch(() => props.session?.sid, bindRmDone, { immediate: true })
 
 const paneTitle = computed(() => (props.side === 'local' ? t('sftp.local') : props.session?.title || t('sftp.remote')))
 const paneTabLabel = computed(() =>
@@ -362,7 +426,9 @@ async function load(p: string, pushBack = true) {
 }
 
 async function reload() {
-  await load(await remoteStartDir(), false)
+  // 本地：路径恒为真实路径，直接重读当前目录；
+  // 远程：经起始目录解析（未真实加载过时 path 是 mock 占位，回退登录主目录）
+  await load(props.side === 'local' ? path.value : await remoteStartDir(), false)
 }
 
 /** 远程是否已完成过一次真实（非 mock）目录加载：没有之前，起始目录一律重新解析主目录 */
@@ -674,6 +740,7 @@ function onDrop(e: DragEvent) {  dragOver.value = false
 }
 
 onUnmounted(() => {
+  unlistenRmDone.value?.()
   document.removeEventListener('mousemove', onRowDragMove)
   document.removeEventListener('mouseup', onRowDragUp)
   document.removeEventListener('mousemove', onMarqueeMove)

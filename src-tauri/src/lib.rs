@@ -14,7 +14,7 @@ pub mod secrets;
 pub mod ssh;
 
 use proto::ProtoManager;
-use ssh::{Sessions, Transfers};
+use ssh::{Deletes, Sessions, Transfers};
 use tauri::Manager;
 
 pub fn run() {
@@ -24,6 +24,7 @@ pub fn run() {
         .plugin(tauri_plugin_dialog::init())
         .manage(Sessions(std::sync::Arc::new(ssh::SessionManager::new())))
         .manage(Transfers(std::sync::Arc::new(ssh::TransferManager::new())))
+        .manage(Deletes(std::sync::Arc::new(ssh::DeleteManager::new())))
         .manage(ProtoManager::default())
         .manage(commands::local::LocalManager::default())
         .manage(commands::userkeys::KeyGenSessions::default())
@@ -60,6 +61,9 @@ pub fn run() {
             commands::sftp::sftp_home,
             commands::sftp::sftp_mkdir,
             commands::sftp::sftp_rm,
+            commands::sftp::sftp_rm_start,
+            commands::sftp::sftp_rm_cancel,
+            commands::sftp::sftp_rm_fetch_done,
             commands::sftp::sftp_rename,
             commands::sftp::sftp_chmod,
             commands::sftp::sftp_stat,

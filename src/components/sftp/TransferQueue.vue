@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, ref } from 'vue'
-import { useTransfersStore } from '../../stores/transfers'
+import { useTransfersStore, type RmTask } from '../../stores/transfers'
 import { formatBytes, formatSpeed, formatDuration } from '../../utils/format'
 import { FProgressBar, showContextMenu, useColResize } from '../../ui'
 import { t } from '../../i18n'
@@ -55,9 +55,12 @@ const statusRank: Record<TransferItem['status'], number> = {
 
 /* 当前会话的条目/日志（sid 相同才显示；浏览器模拟条目无 sid，仅无 sid 的 tab 可见） */
 const sessionItems = computed(() => transfers.items.filter((i) => i.sid === props.sid))
+const sessionRmItems = computed(() => transfers.rmItems.filter((i) => i.sid === props.sid))
 const sessionLogs = computed(() => transfers.logs.filter((l) => l.sid === props.sid))
 const sessionRunningCount = computed(
-  () => sessionItems.value.filter((i) => i.status === 'running' || i.status === 'queued').length,
+  () =>
+    sessionItems.value.filter((i) => i.status === 'running' || i.status === 'queued').length +
+    sessionRmItems.value.filter((i) => i.status === 'running').length,
 )
 
 const sortedItems = computed(() => {
@@ -97,6 +100,20 @@ function itemMenu(e: MouseEvent, it: TransferItem) {
     { label: t('transfer.remove'), onClick: () => transfers.clearFinished(props.sid) },
   ])
 }
+
+/** 删除任务行的状态文案（running 用「删除中」，其余复用传输状态） */
+const rmStatusLabel = (st: RmTask['status']) =>
+  st === 'running' ? t('transfer.status.deleting') : statusLabel.value[st]
+
+function rmMenu(e: MouseEvent, it: RmTask) {
+  showContextMenu(e, [
+    ...(it.status === 'running'
+      ? [{ label: t('transfer.cancel'), icon: 'close', danger: true, onClick: () => transfers.cancelRm(it.id) }]
+      : []),
+    { separator: true },
+    { label: t('transfer.remove'), onClick: () => transfers.clearFinished(props.sid) },
+  ])
+}
 </script>
 
 <template>
@@ -130,7 +147,7 @@ function itemMenu(e: MouseEvent, it: TransferItem) {
           <span class="col-ops"></span>
         </div>
         <div class="tq-rows">
-          <div v-if="!sortedItems.length" class="tq-empty">{{ t('transfer.empty') }}</div>
+          <div v-if="!sortedItems.length && !sessionRmItems.length" class="tq-empty">{{ t('transfer.empty') }}</div>
           <div v-for="it in sortedItems" :key="it.id" class="tq-row" :style="gridStyle" @contextmenu.prevent="itemMenu($event, it)">
             <span class="col-name" :title="it.name">
               <svg v-if="it.direction === 'upload'" width="14" height="14" viewBox="0 0 20 20" fill="none" stroke="var(--accent)" stroke-width="1.5" stroke-linecap="round"><path d="M10 13.5v-10M6.2 6.7L10 3l3.8 3.7M4.5 16.5h11" /></svg>
@@ -163,6 +180,33 @@ function itemMenu(e: MouseEvent, it: TransferItem) {
                 class="op danger"
                 :title="t('transfer.cancel')"
                 @click="transfers.cancel(it.id)"
+              >✕</button>
+            </span>
+          </div>
+          <!-- 后台删除任务行：无总量概念，进度列展示已删计数；路径占远程路径列 -->
+          <div v-for="rm in sessionRmItems" :key="rm.id" class="tq-row rm-row" :style="gridStyle" @contextmenu.prevent="rmMenu($event, rm)">
+            <span class="col-name" :title="rm.path">
+              <svg width="14" height="14" viewBox="0 0 20 20" fill="none" stroke="var(--danger)" stroke-width="1.5" stroke-linecap="round"><path d="M4 6h12M8 6V4h4v2M6 6l1 10h6l1-10M9 9v4M11 9v4" /></svg>
+              {{ rm.name }}
+            </span>
+            <span class="col-status" :class="rm.status" :title="rm.error">{{ rmStatusLabel(rm.status) }}<template v-if="rm.fastPath && rm.status === 'running'"> · {{ t('transfer.rmFast') }}</template></span>
+            <span class="col-progress">
+              <span v-if="rm.status === 'running'" class="rm-indeterminate" />
+              <FProgressBar v-else :value="rm.status === 'done' ? 100 : 0" :error="rm.status === 'failed'" />
+            </span>
+            <span class="col-size rm-count">{{ rm.fastPath && rm.deleted === 0 ? '—' : t('transfer.rmDeleted', { n: rm.deleted }) }}</span>
+            <span class="col-local">—</span>
+            <span class="col-arrow">🗑</span>
+            <span class="col-remote" :title="rm.current">{{ rm.current }}</span>
+            <span class="col-speed">—</span>
+            <span class="col-eta">—</span>
+            <span class="col-elapsed">{{ formatDuration(rm.elapsedMs) }}</span>
+            <span class="col-ops">
+              <button
+                v-if="rm.status === 'running'"
+                class="op danger"
+                :title="t('transfer.cancel')"
+                @click="transfers.cancelRm(rm.id)"
               >✕</button>
             </span>
           </div>
@@ -351,6 +395,33 @@ function itemMenu(e: MouseEvent, it: TransferItem) {
   display: flex;
   align-items: center;
   gap: 6px;
+}
+/* 后台删除行：无总量，用往返滑动条表达「进行中」，计数见大小列 */
+.rm-indeterminate {
+  position: relative;
+  flex: 1;
+  height: 6px;
+  border-radius: 3px;
+  background: var(--bg-alt-hover);
+  overflow: hidden;
+}
+.rm-indeterminate::after {
+  content: '';
+  position: absolute;
+  top: 0;
+  left: 0;
+  width: 40%;
+  height: 100%;
+  border-radius: 3px;
+  background: var(--accent);
+  animation: rm-slide 1.2s ease-in-out infinite;
+}
+@keyframes rm-slide {
+  0% { transform: translateX(-100%); }
+  100% { transform: translateX(350%); }
+}
+.rm-count {
+  color: var(--text-primary) !important;
 }
 .pct {
   font-size: 11px;

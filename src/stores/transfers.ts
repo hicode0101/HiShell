@@ -1,7 +1,7 @@
 /** 传输队列：tauri 环境由后端事件驱动进度；浏览器环境用模拟定时器 */
 import { defineStore } from 'pinia'
 import { isTauri } from '../api/adapter'
-import { transferCancel, transferEnqueue, transferPause, transferResume, type EnqueueItem } from '../api/backend'
+import { sftpRmCancel, sftpRmFetchDone, sftpRmStart, transferCancel, transferEnqueue, transferPause, transferResume, type EnqueueItem, type RmStarted } from '../api/backend'
 import type { TransferDirection, TransferItem, TransferStatus } from '../api/types'
 import { formatBytes, formatDuration } from '../utils/format'
 import { t } from '../i18n'
@@ -16,17 +16,44 @@ interface StoredTransfer extends TransferItem {
   timer?: number
 }
 
+/** 后台删除任务（远程递归删除在后台执行，队列行展示已删计数，可取消） */
+export interface RmTask {
+  id: string
+  rid: number
+  sid?: number
+  /** 路径末段，列表显示用 */
+  name: string
+  path: string
+  /** 服务器端 rm -rf 快速通道 */
+  fastPath: boolean
+  deleted: number
+  /** 正在删除的路径（进度事件携带） */
+  current: string
+  status: 'running' | 'done' | 'cancelled' | 'failed'
+  error?: string
+  startedAt: number
+  elapsedMs: number
+}
+
+function rmTid(frontendId: string): number {
+  return Number(frontendId.replace('rm-', ''))
+}
+
 export const useTransfersStore = defineStore('transfers', {
   state: () => ({
     items: [] as StoredTransfer[],
+    /** 后台删除任务（与传输条目分列，展示与操作逻辑不同） */
+    rmItems: [] as RmTask[],
     /** sid 标记日志归属的会话；组件按当前 tab 的 sid 过滤展示 */
     logs: [] as { time: string; text: string; kind: 'info' | 'error' | 'success'; sid?: number }[],
     expanded: true,
     activeTab: 'transfer' as 'transfer' | 'log',
   }),
   getters: {
-    runningCount: (st) => st.items.filter((i) => i.status === 'running' || i.status === 'queued').length,
-    totalCount: (st) => st.items.length,
+    runningCount: (st) =>
+      st.items.filter((i) => i.status === 'running' || i.status === 'queued').length +
+      st.rmItems.filter((i) => i.status === 'running').length,
+    totalCount: (st) => st.items.length + st.rmItems.length,
     hasActive(): boolean {
       return this.runningCount > 0
     },
@@ -69,6 +96,85 @@ export const useTransfersStore = defineStore('transfers', {
       } catch (e) {
         this.log(`${name}: ${String(e)}`, 'error', sid)
       }
+    },
+
+    /** 远程后台删除：调后端启动任务并建队列条目，进度由 delete-progress 事件驱动 */
+    async startRm(sid: number, path: string, name: string) {
+      let started: RmStarted
+      try {
+        started = await sftpRmStart(sid, path)
+      } catch (e) {
+        this.log(`${name}: ${String(e)}`, 'error', sid)
+        throw e
+      }
+      this.rmItems.unshift({
+        id: `rm-${started.rid}`,
+        rid: started.rid,
+        sid,
+        name,
+        path,
+        fastPath: started.mode === 'shell',
+        deleted: 0,
+        current: path,
+        status: 'running',
+        startedAt: Date.now(),
+        elapsedMs: 0,
+      })
+      this.log(t('transfer.log.rmEnqueued', { name }), 'info', sid)
+      this.expanded = true
+      // 对账：小目录 rm -rf 可能在建行前就完成，delete-done 事件先到被丢弃，拉一次终态兜底
+      try {
+        const done = await sftpRmFetchDone(started.rid)
+        if (done) this.applyRmDone(done.rid, done.ok, done.deleted, done.error)
+      } catch {
+        /* 任务仍在运行属预期（返回 null / 报错都交给事件驱动） */
+      }
+    },
+
+    /** 后端删除进度事件（终态条目不再回落为进行中） */
+    applyRmProgress(rid: number, deleted: number, current: string) {
+      const it = this.rmItems.find((i) => i.rid === rid)
+      if (!it || it.status !== 'running') return
+      const now = Date.now()
+      it.deleted = deleted
+      it.current = current
+      it.elapsedMs = now - it.startedAt
+      it.status = 'running'
+    },
+
+    /** 后端删除完成事件 */
+    applyRmDone(rid: number, ok: boolean, deleted: number, error?: string) {
+      const it = this.rmItems.find((i) => i.rid === rid)
+      if (!it) return
+      // 已完成不重复处理；已取消仅在快速通道实际跑完（rm -rf 无法中断，ok 改判为完成）时覆盖
+      if (it.status === 'done' || (it.status === 'cancelled' && !ok)) return
+      it.deleted = deleted
+      it.elapsedMs = Date.now() - it.startedAt
+      if (ok) {
+        it.status = 'done'
+        if (it.fastPath && deleted === 0) {
+          this.log(t('transfer.log.rmDoneFast', { name: it.name, duration: formatDuration(it.elapsedMs) }), 'success', it.sid)
+        } else {
+          this.log(t('transfer.log.rmDone', { name: it.name, n: deleted, duration: formatDuration(it.elapsedMs) }), 'success', it.sid)
+        }
+      } else if (error && error.includes('取消')) {
+        it.status = 'cancelled'
+        this.log(t('transfer.log.rmCancelled', { name: it.name, n: deleted }), 'error', it.sid)
+      } else {
+        it.status = 'failed'
+        it.error = error
+        this.log(`${it.name}: ${error ?? 'unknown'}`, 'error', it.sid)
+      }
+    },
+
+    /** 取消后台删除任务（已删部分不可恢复，剩余保留） */
+    cancelRm(id: string) {
+      const it = this.rmItems.find((i) => i.id === id)
+      if (!it || it.status !== 'running') return
+      sftpRmCancel(rmTid(id)).catch(() => {})
+      it.status = 'cancelled'
+      it.elapsedMs = Date.now() - it.startedAt
+      this.log(t('transfer.log.rmCancelled', { name: it.name, n: it.deleted }), 'error', it.sid)
     },
 
     /** 后端进度事件 */
@@ -272,7 +378,10 @@ export const useTransfersStore = defineStore('transfers', {
     /** 清理已完成条目；传入 sid 时只清理该会话的（面板按钮按当前 tab 操作） */
     clearFinished(sid?: number) {
       const finished = (i: StoredTransfer) => i.status === 'done' || i.status === 'cancelled' || i.status === 'failed'
-      this.items = this.items.filter((i) => !(sid === undefined || i.sid === sid) || !finished(i))
+      const rmFinished = (i: RmTask) => i.status !== 'running'
+      const matchSid = (i: { sid?: number }) => sid === undefined || i.sid === sid
+      this.items = this.items.filter((i) => !matchSid(i) || !finished(i))
+      this.rmItems = this.rmItems.filter((i) => !matchSid(i) || !rmFinished(i))
     },
   },
 })

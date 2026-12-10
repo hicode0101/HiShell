@@ -52,6 +52,27 @@ export interface TransferDoneEvent {
   ok: boolean
   error?: string
 }
+/** 后台删除任务事件（删除无法预知总数，进度为已删条目计数 + 当前路径） */
+export interface DeleteProgressEvent {
+  rid: number
+  deleted: number
+  current: string
+}
+export interface DeleteDoneEvent {
+  rid: number
+  sid: number
+  path: string
+  ok: boolean
+  deleted: number
+  error?: string
+}
+/** 已完成删除任务的终态记录（与 delete-done 事件同构，sftp_rm_fetch_done 返回） */
+export type DeleteResult = DeleteDoneEvent
+/** sftp_rm_start 返回：mode = shell（服务器端 rm -rf）| sftp（并发 SFTP 删除） */
+export interface RmStarted {
+  rid: number
+  mode: 'shell' | 'sftp'
+}
 /** 本地终端数据/状态事件 */
 export interface LocalDataEvent {
   lid: number
@@ -309,6 +330,21 @@ export async function sftpMkdirs(sid: number, paths: string[]): Promise<void> {
 
 export async function sftpRm(sid: number, path: string): Promise<void> {
   return tauriInvoke<void>('sftp_rm', { sid, path })
+}
+
+/** 启动后台删除：立即返回任务 id，进度经 delete-progress / delete-done 事件推送 */
+export async function sftpRmStart(sid: number, path: string): Promise<RmStarted> {
+  return tauriInvoke<RmStarted>('sftp_rm_start', { sid, path })
+}
+
+/** 取消后台删除任务（在途请求执行完后停止，已删部分不可恢复） */
+export async function sftpRmCancel(rid: number): Promise<void> {
+  return tauriInvoke<void>('sftp_rm_cancel', { rid })
+}
+
+/** 对账：拉取已完成的删除终态。小目录 rm -rf 可能秒删完成，事件先于建行到达被丢弃，建行后拉一次兜底 */
+export async function sftpRmFetchDone(rid: number): Promise<DeleteResult | null> {
+  return tauriInvoke<DeleteResult | null>('sftp_rm_fetch_done', { rid })
 }
 
 export async function sftpRename(sid: number, path: string, newPath: string): Promise<void> {

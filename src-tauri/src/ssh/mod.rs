@@ -20,7 +20,7 @@ use tokio::sync::mpsc;
 use crate::error::{AppError, AppResult};
 use crate::profile_store::Profile;
 
-use manager::{SessionHandle, SessionShared};
+pub use manager::{SessionHandle, SessionShared};
 
 /// 全局会话管理器（tauri State）
 pub struct Sessions(pub Arc<SessionManager>);
@@ -416,6 +416,77 @@ impl TransferManager {
 
     pub fn remove(&self, tid: u64) {
         self.items.lock().unwrap().remove(&tid);
+    }
+}
+
+/// 全局后台删除管理器（tauri State）
+pub struct Deletes(pub Arc<DeleteManager>);
+
+/// 已完成删除任务的终态记录（delete-done 事件 + 迟到对账共用）
+#[derive(Debug, Clone, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DeleteResult {
+    pub rid: u64,
+    pub sid: u32,
+    pub path: String,
+    pub ok: bool,
+    pub deleted: u64,
+    pub error: Option<String>,
+}
+
+/// 后台删除任务状态：删除无法预知总数，只累计已删条目 + 取消标志
+pub struct DeleteState {
+    pub deleted: AtomicU64,
+    pub cancelled: AtomicBool,
+    /// 正在删除的路径（进度事件携带，界面可见当前进展）
+    pub current: Mutex<String>,
+    /// 上次进度事件发送时间（节流，对齐 transfer-progress 的 100ms）
+    pub last_emit: Mutex<tokio::time::Instant>,
+}
+
+pub struct DeleteManager {
+    items: Mutex<HashMap<u64, Arc<DeleteState>>>,
+    /// 已完成任务的终态留底：小目录 rm -rf 秒删时，完成事件可能先于前端建行到达
+    /// 而被丢弃，前端建行后用 sftp_rm_fetch_done 对账兜底；60s 后清理
+    finished: Mutex<HashMap<u64, (DeleteResult, std::time::Instant)>>,
+    next_id: AtomicU64,
+}
+
+impl DeleteManager {
+    pub fn new() -> Self {
+        DeleteManager {
+            items: Mutex::new(HashMap::new()),
+            finished: Mutex::new(HashMap::new()),
+            next_id: AtomicU64::new(1),
+        }
+    }
+
+    pub fn new_id(&self) -> u64 {
+        self.next_id.fetch_add(1, Ordering::Relaxed)
+    }
+
+    pub fn insert(&self, id: u64, state: Arc<DeleteState>) {
+        self.items.lock().unwrap().insert(id, state);
+    }
+
+    pub fn get(&self, id: u64) -> Option<Arc<DeleteState>> {
+        self.items.lock().unwrap().get(&id).cloned()
+    }
+
+    pub fn remove(&self, id: u64) {
+        self.items.lock().unwrap().remove(&id);
+    }
+
+    /// 记录任务终态（事件照发，留底供对账），顺带清理超过 60s 未被取走的旧记录
+    pub fn finish(&self, result: DeleteResult) {
+        let mut fin = self.finished.lock().unwrap();
+        fin.retain(|_, (_, at)| at.elapsed() < std::time::Duration::from_secs(60));
+        fin.insert(result.rid, (result, std::time::Instant::now()));
+    }
+
+    /// 取走任务终态（仅一次；正常路径事件先到，这里返回 None 属预期）
+    pub fn take_finished(&self, rid: u64) -> Option<DeleteResult> {
+        self.finished.lock().unwrap().remove(&rid).map(|(r, _)| r)
     }
 }
 

@@ -7,6 +7,8 @@ import {
   type SshPromptEvent,
   type TransferProgressEvent,
   type TransferDoneEvent,
+  type DeleteProgressEvent,
+  type DeleteDoneEvent,
   type LocalDataEvent,
   type LocalStatusEvent,
   type ProtoDataEvent,
@@ -23,12 +25,30 @@ import { useMcpServerStore } from './mcpServer'
 import { forwardAdd } from '../api/backend'
 import { t } from '../i18n'
 
+// 供文件窗格订阅后台删除结果时引用类型（事件类型统一定义在 api/backend）
+export type { DeleteProgressEvent, DeleteDoneEvent } from '../api/backend'
+
 type DataHandler = (bytes: Uint8Array) => void
 
 /** 按会话注册的终端数据订阅者 */
 const dataHandlers = new Map<number, Set<DataHandler>>()
 /** 会话数据早于终端接线到达时按 sid 缓冲（最多 64 块，防止无限增长） */
 const pendingData = new Map<number, Uint8Array[]>()
+
+/** 按会话注册的后台删除完成订阅者（文件窗格据此刷新列表、提示结果） */
+const rmDoneHandlers = new Map<number, Set<(e: DeleteDoneEvent) => void>>()
+
+export function onRmDoneFor(sid: number, handler: (e: DeleteDoneEvent) => void): () => void {
+  let set = rmDoneHandlers.get(sid)
+  if (!set) {
+    set = new Set()
+    rmDoneHandlers.set(sid, set)
+  }
+  set.add(handler)
+  return () => {
+    set!.delete(handler)
+  }
+}
 
 export function onSshDataFor(sid: number, handler: DataHandler): () => void {
   let set = dataHandlers.get(sid)
@@ -134,6 +154,16 @@ export function initGlobalEvents() {
 
   listenEvent<TransferDoneEvent>('transfer-done', (e) => {
     transfers.applyDone(`xfer-${e.tid}`, e.ok, e.error)
+  })
+
+  listenEvent<DeleteProgressEvent>('delete-progress', (e) => {
+    transfers.applyRmProgress(e.rid, e.deleted, e.current)
+  })
+
+  listenEvent<DeleteDoneEvent>('delete-done', (e) => {
+    transfers.applyRmDone(e.rid, e.ok, e.deleted, e.error)
+    // 通知订阅该会话的文件窗格刷新（删除目标命中其正在浏览的目录时才动作）
+    rmDoneHandlers.get(e.sid)?.forEach((h) => h(e))
   })
 
   listenEvent<LocalDataEvent>('local-data', (e) => {

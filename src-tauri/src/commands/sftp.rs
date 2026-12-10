@@ -1,7 +1,13 @@
 use serde::{Deserialize, Serialize};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::Arc;
+
+use tauri::{AppHandle, Emitter};
+use tokio::sync::Semaphore;
+use tokio::task::JoinSet;
 
 use crate::error::AppError;
-use crate::ssh::{self, Sessions};
+use crate::ssh::{self, DeleteResult, DeleteState, Deletes, Sessions};
 use russh_sftp::client::fs::DirEntry;
 
 #[derive(Debug, Clone, Serialize)]
@@ -72,46 +78,253 @@ pub async fn sftp_mkdir(sessions: tauri::State<'_, Sessions>, sid: u32, path: St
     sftp.create_dir(&path).await.map_err(|e| ssh::sftp_error("创建文件夹", &path, e))
 }
 
-/// 删除文件/目录（目录递归）
+/* ---------- 删除：并发递归 + 服务器端 rm -rf 快速通道 + 后台任务进度 ---------- */
+
+/// 并发删除的在途 SFTP 请求数上限：SFTP 单 channel 按 request id 复用，
+/// 少量并发即可摊平大目录删除的往返等待，又不至于压满服务器 sftp-server 队列
+const RM_CONCURRENCY: usize = 8;
+/// 进度事件节流间隔（对齐 transfer-progress）
+const RM_PROGRESS_INTERVAL_MS: u64 = 100;
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RmStarted {
+    pub rid: u64,
+    /// shell = 服务器端 rm -rf 快速通道；sftp = 并发 SFTP 删除
+    pub mode: String,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RmProgress {
+    pub rid: u64,
+    pub deleted: u64,
+    pub current: String,
+}
+
+/// 防御：拒绝删除文件系统根目录（rm -rf 快速通道放大了误删的破坏面，双入口统一拦截）
+fn ensure_not_root(path: &str) -> Result<(), String> {
+    if path.trim_end_matches('/').is_empty() {
+        return Err("不能删除根目录 /".into());
+    }
+    Ok(())
+}
+
+/// 启动后台删除：立即返回任务 id，删除在后台执行，
+/// 进度经 delete-progress / delete-done 事件推送，界面全程不被阻塞。
+/// 目录优先走服务器端 `rm -rf`（一次往返，秒级），shell 不可用（受限账号/非 POSIX
+/// 服务器）自动回退并发 SFTP 删除。
 #[tauri::command]
-pub async fn sftp_rm(sessions: tauri::State<'_, Sessions>, sid: u32, path: String) -> Result<(), String> {
+pub async fn sftp_rm_start(
+    app: AppHandle,
+    deletes: tauri::State<'_, Deletes>,
+    sessions: tauri::State<'_, Sessions>,
+    sid: u32,
+    path: String,
+) -> Result<RmStarted, String> {
+    ensure_not_root(&path)?;
     let Some(session) = sessions.0.get(sid) else { return Err("会话不存在".into()) };
     let sftp = ssh::get_sftp(&session).await.map_err(|e| e.to_string())?;
-    let meta = sftp.metadata(&path).await.map_err(|e| ssh::sftp_error("删除", &path, e))?;
-    if meta.is_dir() {
-        // 递归删除
-        let entries = sftp.read_dir(&path).await.map_err(|e| ssh::sftp_error("删除", &path, e))?;
-        for e in entries {
-            let name = e.file_name();
-            if name == "." || name == ".." {
-                continue;
-            }
-            let child = format!("{}/{}", path.trim_end_matches('/'), name);
-            let is_dir = e.metadata().is_dir();
-            if is_dir {
-                delete_recursive(sftp.clone(), child).await?;
-            } else {
-                sftp.remove_file(&child).await.map_err(|e| ssh::sftp_error("删除", &child, e))?;
-            }
-        }
-        sftp.remove_dir(&path).await.map_err(|e| ssh::sftp_error("删除", &path, e))
+    let is_dir = sftp
+        .metadata(&path)
+        .await
+        .map(|m| m.is_dir())
+        .map_err(|e| ssh::sftp_error("删除", &path, e))?;
+
+    let rid = deletes.0.new_id();
+    let state = Arc::new(DeleteState {
+        deleted: AtomicU64::new(0),
+        cancelled: AtomicBool::new(false),
+        current: std::sync::Mutex::new(path.clone()),
+        last_emit: std::sync::Mutex::new(tokio::time::Instant::now()),
+    });
+    deletes.0.insert(rid, state.clone());
+
+    let mode = if is_dir { "shell" } else { "sftp" };
+    let app2 = app.clone();
+    let deletes2 = deletes.0.clone();
+    let path2 = path.clone();
+    tauri::async_runtime::spawn(async move {
+        let result = run_rm_task(&app2, &session, &sftp, rid, &state, path2.clone(), is_dir).await;
+        let deleted = state.deleted.load(Ordering::Relaxed);
+        let (ok, error) = match &result {
+            Ok(()) => (true, None),
+            Err(e) => (false, Some(e.clone())),
+        };
+        deletes2.remove(rid);
+        // 先留底再发事件：事件可能先于前端建行到达（小目录 rm -rf 秒删）而被丢弃，
+        // 前端建行后经 sftp_rm_fetch_done 对账兜底
+        let done = DeleteResult { rid, sid, path: path2, ok, deleted, error };
+        crate::logger::log(&format!("后台删除完成 rid={} ok={} deleted={} err={:?}", done.rid, done.ok, done.deleted, done.error));
+        deletes2.finish(done.clone());
+        let _ = app2.emit("delete-done", done);
+    });
+    Ok(RmStarted { rid, mode: mode.into() })
+}
+
+/// 拉取已完成的删除任务终态（一次性）：正常路径完成事件先到，这里返回 None 属预期；
+/// 仅用于建行晚于任务完成（事件被丢弃）时的对账
+#[tauri::command]
+pub async fn sftp_rm_fetch_done(
+    deletes: tauri::State<'_, Deletes>,
+    rid: u64,
+) -> Result<Option<DeleteResult>, String> {
+    Ok(deletes.0.take_finished(rid))
+}
+
+/// 取消后台删除任务：停止派发新的删除请求，在途请求执行完后收尾
+#[tauri::command]
+pub async fn sftp_rm_cancel(deletes: tauri::State<'_, Deletes>, rid: u64) -> Result<(), String> {
+    if let Some(state) = deletes.0.get(rid) {
+        state.cancelled.store(true, Ordering::Relaxed);
+        Ok(())
     } else {
-        sftp.remove_file(&path).await.map_err(|e| ssh::sftp_error("删除", &path, e))
+        Err("任务不存在".into())
     }
 }
 
-fn delete_recursive(
-    sftp: std::sync::Arc<russh_sftp::client::SftpSession>,
-    dir: String,
-) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<(), String>> + Send>> {
-    Box::pin(delete_recursive_impl(sftp, dir))
+/// 删除文件/目录（同步语义，供 MCP 等潜在调用方使用）：目录递归并发删除
+#[tauri::command]
+pub async fn sftp_rm(
+    app: AppHandle,
+    sessions: tauri::State<'_, Sessions>,
+    sid: u32,
+    path: String,
+) -> Result<(), String> {
+    ensure_not_root(&path)?;
+    let Some(session) = sessions.0.get(sid) else { return Err("会话不存在".into()) };
+    let sftp = ssh::get_sftp(&session).await.map_err(|e| e.to_string())?;
+    let is_dir = sftp
+        .metadata(&path)
+        .await
+        .map(|m| m.is_dir())
+        .map_err(|e| ssh::sftp_error("删除", &path, e))?;
+    let state = Arc::new(DeleteState {
+        deleted: AtomicU64::new(0),
+        cancelled: AtomicBool::new(false),
+        current: std::sync::Mutex::new(path.clone()),
+        last_emit: std::sync::Mutex::new(tokio::time::Instant::now()),
+    });
+    run_rm_task(&app, &session, &sftp, 0, &state, path, is_dir).await
 }
 
-async fn delete_recursive_impl(
-    sftp: std::sync::Arc<russh_sftp::client::SftpSession>,
-    dir: String,
+/// 删除任务的公共入口：目录先试 rm -rf 快速通道，失败或文件走并发 SFTP 删除
+async fn run_rm_task(
+    app: &AppHandle,
+    session: &Arc<crate::ssh::SessionHandle>,
+    sftp: &Arc<russh_sftp::client::SftpSession>,
+    rid: u64,
+    state: &Arc<DeleteState>,
+    path: String,
+    is_dir: bool,
 ) -> Result<(), String> {
-    let entries = sftp.read_dir(dir.clone()).await.map_err(|e| ssh::sftp_error("删除", &dir, e))?;
+    let sem = Arc::new(Semaphore::new(RM_CONCURRENCY));
+    if !is_dir {
+        // 单文件：单次请求直接删
+        sftp.remove_file(&path).await.map_err(|e| ssh::sftp_error("删除", &path, e))?;
+        state.deleted.fetch_add(1, Ordering::Relaxed);
+        return Ok(());
+    }
+    let _ = app.emit(
+        "delete-progress",
+        RmProgress { rid, deleted: state.deleted.load(Ordering::Relaxed), current: path.clone() },
+    );
+    // 快速通道：rm 成功且路径确实消失才算完成；仍在（个别服务器吞错误码）则回退 SFTP
+    if shell_rm_rf(session, &path).await {
+        if sftp.metadata(&path).await.is_err() {
+            crate::logger::log(&format!("后台删除快速通道完成 path={path}"));
+            return Ok(());
+        }
+        crate::logger::log(&format!("后台删除快速通道后路径仍存在，回退并发 SFTP path={path}"));
+    } else {
+        crate::logger::log(&format!("后台删除快速通道不可用，回退并发 SFTP path={path}"));
+    }
+    rm_tree(app, sftp, state, rid, path, &sem).await
+}
+
+/// 服务器端快速删除：exec `rm -rf -- '<path>'`（无 PTY，无别名/环境干扰）。
+/// 只有「命令执行成功且退出码为 0」才返回 true；通道被禁、非 POSIX 服务器、
+/// 权限不足等一律返回 false，由调用方回退并发 SFTP 删除。
+async fn shell_rm_rf(session: &Arc<crate::ssh::SessionHandle>, path: &str) -> bool {
+    // 单引号包裹 + '\'' 拼接转义：覆盖路径中的单引号等任意字符
+    let escaped = path.replace('\'', "'\\''");
+    let cmd = format!("rm -rf -- '{}'", escaped);
+    let mut channel = {
+        let mut guard = session.handle.lock().await;
+        let Some(handle) = guard.as_mut() else { return false };
+        let Ok(ch) = handle.channel_open_session().await else { return false };
+        if ch.exec(true, cmd).await.is_err() {
+            return false;
+        }
+        ch
+    };
+    let mut exit_code: Option<u32> = None;
+    // 大目录的 rm 会在服务器端跑很久，等它自然结束（会话断开时 wait 返回 None 兜底）；
+    // OpenSSH 消息顺序为 EOF → exit-status → close：EOF 后须继续等退出码，
+    // 拿到退出码后最多再等 5s（个别服务器不发 close，拿到结果即可判定成败）。
+    // 注意：select! 的禁用分支（if 守卫为 false）仍会求值 async 表达式本身，
+    // unwrap 必须包进 async 块推迟到轮询时执行（对齐 mcp/tools.rs exec 的惯用法），
+    // 否则首轮循环 eof_grace/exit_grace 尚为 None 时直接 panic、任务静默死亡
+    let mut eof_grace: Option<tokio::time::Instant> = None;
+    let mut exit_grace: Option<tokio::time::Instant> = None;
+    loop {
+        let msg = tokio::select! {
+            m = channel.wait() => m,
+            _ = async { tokio::time::sleep_until(eof_grace.unwrap()).await }, if eof_grace.is_some() => break,
+            _ = async { tokio::time::sleep_until(exit_grace.unwrap()).await }, if exit_grace.is_some() => break,
+        };
+        match msg {
+            Some(russh::ChannelMsg::ExitStatus { exit_status }) => {
+                exit_code = Some(exit_status);
+                if exit_grace.is_none() {
+                    exit_grace = Some(tokio::time::Instant::now() + std::time::Duration::from_secs(5));
+                }
+            }
+            Some(russh::ChannelMsg::Eof) => {
+                if eof_grace.is_none() {
+                    eof_grace = Some(tokio::time::Instant::now() + std::time::Duration::from_millis(1500));
+                }
+            }
+            Some(russh::ChannelMsg::Close) | None => break,
+            _ => {}
+        }
+    }
+    crate::logger::log(&format!("后台删除 rm -rf 退出码={exit_code:?} path={path}"));
+    exit_code == Some(0)
+}
+
+/// 并发递归删除：目录内文件并发删除（信号量限流在途请求数），子目录并发递归。
+/// 单项失败不中断其余条目（对齐 rm -rf 语义，尽量多删），结束时返回首个错误；
+/// 所有子项完成后才删除目录本身。
+/// 递归 async fn 无法让编译器推断 Send（未来类型自引用），按惯例装箱并显式标注 Send。
+fn rm_tree<'a>(
+    app: &'a AppHandle,
+    sftp: &'a Arc<russh_sftp::client::SftpSession>,
+    state: &'a Arc<DeleteState>,
+    rid: u64,
+    dir: String,
+    sem: &'a Arc<Semaphore>,
+) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<(), String>> + Send + 'a>> {
+    Box::pin(rm_tree_impl(app, sftp, state, rid, dir, sem))
+}
+
+async fn rm_tree_impl(
+    app: &AppHandle,
+    sftp: &Arc<russh_sftp::client::SftpSession>,
+    state: &Arc<DeleteState>,
+    rid: u64,
+    dir: String,
+    sem: &Arc<Semaphore>,
+) -> Result<(), String> {
+    if state.cancelled.load(Ordering::Relaxed) {
+        return Err("已取消".into());
+    }
+    let entries = {
+        let _permit = sem.acquire().await;
+        sftp.read_dir(&dir).await.map_err(|e| ssh::sftp_error("删除", &dir, e))?
+    };
+    let mut files = JoinSet::new();
+    let mut subdirs = Vec::new();
     for e in entries {
         let name = e.file_name();
         if name == "." || name == ".." {
@@ -119,12 +332,83 @@ async fn delete_recursive_impl(
         }
         let child = format!("{}/{}", dir.trim_end_matches('/'), name);
         if e.metadata().is_dir() {
-            delete_recursive(sftp.clone(), child.clone()).await?;
+            subdirs.push(child);
         } else {
-            sftp.remove_file(&child).await.map_err(|e| ssh::sftp_error("删除", &child, e))?;
+            *state.current.lock().unwrap() = child.clone();
+            let sftp2 = sftp.clone();
+            let sem2 = sem.clone();
+            files.spawn(async move {
+                let _permit = sem2.acquire().await;
+                let r = sftp2.remove_file(&child).await.map_err(|e| ssh::sftp_error("删除", &child, e));
+                (r, child)
+            });
         }
     }
-    sftp.remove_dir(&dir).await.map_err(|e| ssh::sftp_error("删除", &dir, e))
+    let mut first_err: Option<String> = None;
+    while let Some(joined) = files.join_next().await {
+        let (r, _child) = joined.unwrap_or_else(|je| {
+            (Err(format!("删除任务异常: {je}")), String::new())
+        });
+        match r {
+            Ok(()) => {
+                state.deleted.fetch_add(1, Ordering::Relaxed);
+                emit_rm_progress(app, rid, state);
+            }
+            Err(e) => {
+                crate::logger::log(&format!("后台删除失败: {e}"));
+                if first_err.is_none() {
+                    first_err = Some(e);
+                }
+            }
+        }
+    }
+    // 子目录并发递归（克隆移入 async block，满足 JoinSet::spawn 的 'static 约束）
+    let mut subs = JoinSet::new();
+    for d in subdirs {
+        let app2 = app.clone();
+        let sftp2 = sftp.clone();
+        let state2 = state.clone();
+        let sem2 = sem.clone();
+        subs.spawn(async move { rm_tree(&app2, &sftp2, &state2, rid, d, &sem2).await });
+    }    while let Some(joined) = subs.join_next().await {
+        if let Ok(Err(e)) = joined {
+            crate::logger::log(&format!("后台删除失败: {e}"));
+            if first_err.is_none() {
+                first_err = Some(e);
+            }
+        }
+    }
+    if let Some(e) = first_err {
+        return Err(e);
+    }
+    if state.cancelled.load(Ordering::Relaxed) {
+        return Err("已取消".into());
+    }
+    *state.current.lock().unwrap() = dir.clone();
+    {
+        let _permit = sem.acquire().await;
+        sftp.remove_dir(&dir).await.map_err(|e| ssh::sftp_error("删除", &dir, e))?;
+    }
+    state.deleted.fetch_add(1, Ordering::Relaxed);
+    emit_rm_progress(app, rid, state);
+    Ok(())
+}
+
+/// 节流推送删除进度（100ms 一条，避免事件风暴）
+fn emit_rm_progress(app: &AppHandle, rid: u64, state: &Arc<DeleteState>) {
+    let mut last = state.last_emit.lock().unwrap();
+    if last.elapsed() < std::time::Duration::from_millis(RM_PROGRESS_INTERVAL_MS) {
+        return;
+    }
+    *last = tokio::time::Instant::now();
+    let _ = app.emit(
+        "delete-progress",
+        RmProgress {
+            rid,
+            deleted: state.deleted.load(Ordering::Relaxed),
+            current: state.current.lock().unwrap().clone(),
+        },
+    );
 }
 
 #[tauri::command]
