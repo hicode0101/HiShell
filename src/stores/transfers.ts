@@ -13,6 +13,8 @@ function transferTid(frontendId: string): number {
 let nextId = 1
 
 interface StoredTransfer extends TransferItem {
+  /** 目录批次任务：retry 时按目录整体重新入队（后端展开/续传都在批次内处理） */
+  isDir?: boolean
   timer?: number
 }
 
@@ -73,6 +75,7 @@ export const useTransfersStore = defineStore('transfers', {
             id: `xfer-${r.tid}`,
             name,
             direction: item.direction,
+            isDir: item.isDir,
             localPath: r.localPath,
             remotePath: r.remotePath,
             total: Math.max(r.size, 1),
@@ -340,7 +343,7 @@ export const useTransfersStore = defineStore('transfers', {
         const results = await transferEnqueue({
           sid: old.sid,
           direction: old.direction,
-          isDir: false,
+          isDir: old.isDir ?? false,
           size: old.total,
           localPath: old.localPath,
           remotePath: old.remotePath,

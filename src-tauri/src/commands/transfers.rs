@@ -36,7 +36,7 @@ pub struct Enqueued {
     pub size: u64,
 }
 
-/// 入队传输：目录会被展开为多个文件任务
+/// 入队传输：目录聚合为单个批次任务（队列一行、并发池流水），单文件保持原路径
 #[tauri::command]
 pub async fn transfer_enqueue(
     app: AppHandle,
@@ -45,72 +45,59 @@ pub async fn transfer_enqueue(
     item: EnqueueItem,
 ) -> Result<Vec<Enqueued>, String> {
     let Some(session) = sessions.0.get(item.sid) else { return Err("会话不存在".into()) };
-    let expanded =
-        ssh::expand_entries(&session, &item.direction, &item.local_path, &item.remote_path)
-            .await
-            .map_err(|e| e.to_string())?;
+    let sftp = ssh::get_sftp(&session).await.map_err(|e| e.to_string())?;
 
-    // 目录下载：先创建本地目录树
-    if item.direction == "download" && !expanded.is_empty() {
-        let mut dirs: Vec<String> = expanded
-            .iter()
-            .map(|(l, _, _)| {
-                std::path::Path::new(l)
-                    .parent()
-                    .map(|p| p.to_string_lossy().to_string())
-                    .unwrap_or_default()
-            })
-            .collect();
-        dirs.sort();
-        dirs.dedup();
-        for d in dirs {
-            let _ = tokio::fs::create_dir_all(&d).await;
-        }
-    }
-    if item.direction == "upload" && item.is_dir {
-        // 远程目录树：由前端收集或按 local 相对路径推导
-        let mut remote_dirs: Vec<String> = expanded
-            .iter()
-            .map(|(_, r, _)| {
-                std::path::Path::new(r)
-                    .parent()
-                    .map(|p| p.to_string_lossy().to_string())
-                    .unwrap_or_default()
-            })
-            .collect();
-        remote_dirs.sort();
-        remote_dirs.dedup();
-        let sftp = ssh::get_sftp(&session).await.map_err(|e| e.to_string())?;
-        for d in remote_dirs {
-            let mut partial = String::new();
-            for seg in d.split('/').filter(|s| !s.is_empty()) {
-                partial = format!("{}/{}", partial.trim_end_matches('/'), seg);
-                if sftp.metadata(&partial).await.is_err() {
-                    let _ = sftp.create_dir(&partial).await;
-                }
-            }
-        }
-    }
+    // 目录判定以真实元数据为准（前端 is_dir 仅作参考）
+    let is_dir = if item.direction == "upload" {
+        tokio::fs::metadata(&item.local_path).await.map(|m| m.is_dir()).unwrap_or(false)
+    } else {
+        sftp.metadata(&item.remote_path).await.map(|m| m.is_dir()).unwrap_or(false)
+    };
 
-    let mut out = Vec::new();
-    for (local, remote, size) in expanded {
+    if is_dir {
+        // 目录：后台任务自行展开清单并上报总字节量，立即返回一行占位（size=0）
         let tid = transfers.0.new_id();
         let state = Arc::new(ssh::TransferState {
-            total: AtomicU64::new(size),
+            total: AtomicU64::new(0),
             transferred: Default::default(),
             paused: Default::default(),
             cancelled: Default::default(),
         });
-        transfers.0.items.lock().unwrap().insert(tid, state.clone());
+        transfers.0.items.lock().unwrap().insert(tid, state);
         let app2 = app.clone();
         let transfers2 = transfers.0.clone();
         let session2 = session.clone();
         let direction = item.direction.clone();
+        let local_path = item.local_path.clone();
+        let remote_path = item.remote_path.clone();
         let resume = item.resume;
-        tokio::spawn(ssh::run_transfer(app2, transfers2, session2, tid, direction, local.clone(), remote.clone(), resume));
-        out.push(Enqueued { tid, local_path: local, remote_path: remote, size });
+        tokio::spawn(ssh::run_batch_transfer(app2, transfers2, session2, tid, direction, local_path.clone(), remote_path.clone(), resume));
+        return Ok(vec![Enqueued { tid, local_path, remote_path, size: 0 }]);
     }
-    Ok(out)
+
+    // 单文件：总大小直接取元数据，一个任务一个文件
+    let size = if item.direction == "upload" {
+        tokio::fs::metadata(&item.local_path).await.map(|m| m.len()).unwrap_or(0)
+    } else {
+        sftp.metadata(&item.remote_path).await.ok().and_then(|m| m.size).unwrap_or(0)
+    };
+    let tid = transfers.0.new_id();
+    let state = Arc::new(ssh::TransferState {
+        total: AtomicU64::new(size),
+        transferred: Default::default(),
+        paused: Default::default(),
+        cancelled: Default::default(),
+    });
+    transfers.0.items.lock().unwrap().insert(tid, state);
+    let app2 = app.clone();
+    let transfers2 = transfers.0.clone();
+    let session2 = session.clone();
+    let direction = item.direction.clone();
+    let local_path = item.local_path.clone();
+    let remote_path = item.remote_path.clone();
+    let resume = item.resume;
+    tokio::spawn(ssh::run_transfer(app2, transfers2, session2, tid, direction, local_path.clone(), remote_path.clone(), resume));
+    Ok(vec![Enqueued { tid, local_path, remote_path, size }])
 }
 
 #[tauri::command]

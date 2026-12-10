@@ -654,6 +654,265 @@ fn progress_local(app: &AppHandle, tid: u64, transferred: u64, total: u64, last_
     }
 }
 
+/// 目录批次传输的文件级并发数：单条 SFTP 通道上多文件流水，
+/// 摊薄海量小文件的逐个往返开销，又不至于压满通道
+const BATCH_CONCURRENCY: usize = 6;
+
+/// 目录传输批次任务：后台展开文件清单 → 建目标端目录树 → 并发池逐文件传输。
+/// 队列只呈现一行，进度为聚合字节数；暂停/取消作用于整批；
+/// 单个文件失败不中断批次（计数 + 保留首个错误），断点续传按文件偏移继续。
+#[allow(clippy::too_many_arguments)]
+pub async fn run_batch_transfer(
+    app: AppHandle,
+    transfers: Arc<TransferManager>,
+    session: Arc<SessionHandle>,
+    tid: u64,
+    direction: String,
+    local_root: String,
+    remote_root: String,
+    resume: bool,
+) {
+    let result = batch_transfer_loop(&app, &transfers, &session, tid, &direction, &local_root, &remote_root, resume).await;
+    let (ok, error) = match &result {
+        Ok((0, _)) => (true, None),
+        Ok((failed, Some(first))) => (false, Some(format!("{failed} 个文件传输失败，首个错误：{first}"))),
+        Ok((failed, None)) => (false, Some(format!("{failed} 个文件传输失败"))),
+        Err(e) => (false, Some(e.to_string())),
+    };
+    transfers.remove(tid);
+    let _ = app.emit("transfer-done", TransferDone { tid, ok, error });
+}
+
+async fn batch_transfer_loop(
+    app: &AppHandle,
+    transfers: &Arc<TransferManager>,
+    session: &Arc<SessionHandle>,
+    tid: u64,
+    direction: &str,
+    local_root: &str,
+    remote_root: &str,
+    resume: bool,
+) -> AppResult<(u64, Option<String>)> {
+    let state = transfers.get(tid).ok_or_else(|| AppError::NoSuchTransfer(tid))?;
+    let sftp = get_sftp(session).await?;
+
+    // 1. 展开文件清单（上传走本地遍历，下载走 SFTP 遍历），算出总字节量
+    let files = expand_entries(session, direction, local_root, remote_root).await?;
+    let total: u64 = files.iter().map(|(_, _, s)| s).sum();
+    state.total.store(total, Ordering::Relaxed);
+    let _ = app.emit("transfer-progress", TransferProgress { tid, transferred: state.transferred.load(Ordering::Relaxed), total });
+    crate::logger::log(&format!("tid={tid} 批次传输展开：{} 个文件，共 {total} 字节", files.len()));
+
+    // 2. 建目标端目录树
+    if direction == "upload" {
+        ensure_remote_dirs(&sftp, &files).await;
+    } else {
+        ensure_local_dirs(&files).await;
+    }
+
+    // 3. 并发池：工作线程从共享队列拉文件；进度事件由工作项节流上报
+    let queue = Arc::new(std::sync::Mutex::new(std::collections::VecDeque::from(files)));
+    let failed = Arc::new(AtomicU64::new(0));
+    let first_err: Arc<std::sync::Mutex<Option<String>>> = Arc::new(std::sync::Mutex::new(None));
+    let last_emit = Arc::new(std::sync::Mutex::new(tokio::time::Instant::now()));
+    let file_count = { queue.lock().unwrap().len() };
+    let mut workers = tokio::task::JoinSet::new();
+    for _ in 0..BATCH_CONCURRENCY.min(file_count) {
+        let app2 = app.clone();
+        let sftp2 = sftp.clone();
+        let state2 = state.clone();
+        let queue2 = queue.clone();
+        let failed2 = failed.clone();
+        let first_err2 = first_err.clone();
+        let last_emit2 = last_emit.clone();
+        let direction2 = direction.to_string();
+        workers.spawn(async move {
+            loop {
+                let next = { queue2.lock().unwrap().pop_front() };
+                let Some((local_path, remote_path, size)) = next else { break };
+                match batch_copy_one(&app2, tid, &sftp2, &state2, &direction2, &local_path, &remote_path, resume, size, &last_emit2).await {
+                    Ok(()) => {}
+                    Err(AppError::Cancelled) => {
+                        // 取消：本工作线程收工（其余线程会在下个文件检查时同样退出）
+                        break;
+                    }
+                    Err(e) => {
+                        // 单文件失败不中断批次
+                        failed2.fetch_add(1, Ordering::Relaxed);
+                        let mut fe = first_err2.lock().unwrap();
+                        if fe.is_none() {
+                            *fe = Some(format!("{local_path}: {e}"));
+                        }
+                        crate::logger::log(&format!("tid={tid} 批次文件失败 {local_path}: {e}"));
+                    }
+                }
+            }
+        });
+    }
+    while workers.join_next().await.is_some() {}
+    let failed = failed.load(Ordering::Relaxed);
+    let first = first_err.lock().unwrap().clone();
+    Ok((failed, first))
+}
+
+/// 批次内单文件拷贝：对齐单文件传输的续传/分块逻辑，
+/// 进度改为聚合累加（fetch_add），事件按共享节流器上报
+async fn batch_copy_one(
+    app: &AppHandle,
+    tid: u64,
+    sftp: &Arc<SftpSession>,
+    state: &Arc<TransferState>,
+    direction: &str,
+    local_path: &str,
+    remote_path: &str,
+    resume: bool,
+    file_size: u64,
+    last_emit: &Arc<std::sync::Mutex<tokio::time::Instant>>,
+) -> AppResult<()> {
+    async fn check_flags(state: &Arc<TransferState>) -> AppResult<()> {
+        if state.cancelled.load(Ordering::Relaxed) {
+            return Err(AppError::Cancelled);
+        }
+        while state.paused.load(Ordering::Relaxed) {
+            tokio::time::sleep(std::time::Duration::from_millis(150)).await;
+            if state.cancelled.load(Ordering::Relaxed) {
+                return Err(AppError::Cancelled);
+            }
+        }
+        Ok(())
+    }
+
+    fn emit(
+        app: &AppHandle,
+        tid: u64,
+        state: &Arc<TransferState>,
+        last_emit: &Arc<std::sync::Mutex<tokio::time::Instant>>,
+    ) {
+        let mut le = last_emit.lock().unwrap();
+        if le.elapsed() >= std::time::Duration::from_millis(100) {
+            let t = state.transferred.load(Ordering::Relaxed);
+            let total = state.total.load(Ordering::Relaxed);
+            let _ = app.emit("transfer-progress", TransferProgress { tid, transferred: t, total });
+            *le = tokio::time::Instant::now();
+        }
+    }
+
+    if direction == "upload" {
+        use russh_sftp::protocol::OpenFlags;
+        use tokio::io::{AsyncReadExt, AsyncSeekExt, AsyncWriteExt};
+        let mut local = tokio::fs::File::open(local_path).await?;
+        let mut start_offset: u64 = 0;
+        if resume {
+            let remote_size = sftp.metadata(remote_path).await.ok().and_then(|m| m.size).unwrap_or(0);
+            let local_size = local.metadata().await.map(|m| m.len()).unwrap_or(0);
+            if remote_size > 0 && remote_size < local_size {
+                start_offset = remote_size;
+                local.seek(std::io::SeekFrom::Start(remote_size)).await?;
+            }
+        }
+        let flags = if start_offset > 0 {
+            OpenFlags::CREATE | OpenFlags::WRITE
+        } else {
+            OpenFlags::CREATE | OpenFlags::WRITE | OpenFlags::TRUNCATE
+        };
+        let mut remote = sftp.open_with_flags(remote_path, flags).await.map_err(|e| AppError::msg(sftp_error("打开远程文件", remote_path, e)))?;
+        if start_offset > 0 {
+            remote.seek(std::io::SeekFrom::Start(start_offset)).await.map_err(|e| AppError::msg(format!("远端 seek 失败: {e}")))?;
+            state.transferred.fetch_add(start_offset, Ordering::Relaxed);
+        }
+        let mut buf = vec![0u8; CHUNK];
+        loop {
+            check_flags(state).await?;
+            let n = local.read(&mut buf).await?;
+            if n == 0 {
+                break;
+            }
+            remote.write_all(&buf[..n]).await?;
+            state.transferred.fetch_add(n as u64, Ordering::Relaxed);
+            emit(app, tid, state, last_emit);
+        }
+        let _ = remote.shutdown().await;
+    } else {
+        use tokio::io::{AsyncReadExt, AsyncSeekExt, AsyncWriteExt};
+        let mut remote = sftp.open(remote_path).await.map_err(|e| AppError::msg(sftp_error("打开远程文件", remote_path, e)))?;
+        let mut start_offset: u64 = 0;
+        if resume {
+            let local_size = tokio::fs::metadata(local_path).await.map(|m| m.len()).unwrap_or(0);
+            if local_size > 0 && (file_size == 0 || local_size < file_size) {
+                start_offset = local_size;
+                remote.seek(std::io::SeekFrom::Start(local_size)).await.map_err(|e| AppError::msg(format!("远端 seek 失败: {e}")))?;
+                state.transferred.fetch_add(start_offset, Ordering::Relaxed);
+            }
+        }
+        let local_file = tokio::fs::OpenOptions::new()
+            .create(true)
+            .write(true)
+            .truncate(start_offset == 0)
+            .open(local_path)
+            .await?;
+        let mut local = tokio::io::BufWriter::new(local_file);
+        if start_offset > 0 {
+            local.seek(std::io::SeekFrom::Start(start_offset)).await?;
+        }
+        let mut buf = vec![0u8; CHUNK];
+        loop {
+            check_flags(state).await?;
+            let n = remote.read(&mut buf).await?;
+            if n == 0 {
+                break;
+            }
+            local.write_all(&buf[..n]).await?;
+            state.transferred.fetch_add(n as u64, Ordering::Relaxed);
+            emit(app, tid, state, last_emit);
+        }
+        local.flush().await?;
+        let _ = remote.shutdown().await;
+    }
+    Ok(())
+}
+
+/// 上传批次：按文件清单的父目录逐级创建远程目录（已存在则跳过）
+async fn ensure_remote_dirs(sftp: &Arc<SftpSession>, files: &[(String, String, u64)]) {
+    let mut dirs: Vec<String> = files
+        .iter()
+        .map(|(_, r, _)| {
+            std::path::Path::new(r)
+                .parent()
+                .map(|p| p.to_string_lossy().to_string())
+                .unwrap_or_default()
+        })
+        .collect();
+    dirs.sort();
+    dirs.dedup();
+    for d in dirs {
+        let mut partial = String::new();
+        for seg in d.split('/').filter(|s| !s.is_empty()) {
+            partial = format!("{}/{}", partial.trim_end_matches('/'), seg);
+            if sftp.metadata(&partial).await.is_err() {
+                let _ = sftp.create_dir(&partial).await;
+            }
+        }
+    }
+}
+
+/// 下载批次：按文件清单的父目录创建本地目录
+async fn ensure_local_dirs(files: &[(String, String, u64)]) {
+    let mut dirs: Vec<String> = files
+        .iter()
+        .map(|(l, _, _)| {
+            std::path::Path::new(l)
+                .parent()
+                .map(|p| p.to_string_lossy().to_string())
+                .unwrap_or_default()
+        })
+        .collect();
+    dirs.sort();
+    dirs.dedup();
+    for d in dirs {
+        let _ = tokio::fs::create_dir_all(&d).await;
+    }
+}
+
 /// 递归展开目录：上传（本地遍历）/ 下载（SFTP 遍历）
 pub async fn expand_entries(
     session: &Arc<SessionHandle>,
