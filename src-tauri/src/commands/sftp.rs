@@ -256,6 +256,10 @@ async fn shell_rm_rf(session: &Arc<crate::ssh::SessionHandle>, path: &str) -> bo
         if ch.exec(true, cmd).await.is_err() {
             return false;
         }
+        // 立即关闭我方 stdin：rm 不读标准输入不受影响；SFTP-only 账号
+        // （ForceCommand internal-sftp）的 exec 通道上跑的是 sftp-server，
+        // 不关 stdin 它会一直等协议包、EOF/ExitStatus 永不到达，本循环永久阻塞
+        let _ = ch.eof().await;
         ch
     };
     let mut exit_code: Option<u32> = None;
@@ -337,18 +341,26 @@ async fn rm_tree_impl(
             *state.current.lock().unwrap() = child.clone();
             let sftp2 = sftp.clone();
             let sem2 = sem.clone();
+            let state2 = state.clone();
             files.spawn(async move {
                 let _permit = sem2.acquire().await;
+                // 已取消则跳过派发队列中尚未开始的删除：在途请求执行完即止，不再新增删除动作
+                if state2.cancelled.load(Ordering::Relaxed) {
+                    return (Ok(()), child, true);
+                }
                 let r = sftp2.remove_file(&child).await.map_err(|e| ssh::sftp_error("删除", &child, e));
-                (r, child)
+                (r, child, false)
             });
         }
     }
     let mut first_err: Option<String> = None;
     while let Some(joined) = files.join_next().await {
-        let (r, _child) = joined.unwrap_or_else(|je| {
-            (Err(format!("删除任务异常: {je}")), String::new())
+        let (r, _child, skipped) = joined.unwrap_or_else(|je| {
+            (Err(format!("删除任务异常: {je}")), String::new(), false)
         });
+        if skipped {
+            continue;
+        }
         match r {
             Ok(()) => {
                 state.deleted.fetch_add(1, Ordering::Relaxed);
