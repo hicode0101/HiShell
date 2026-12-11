@@ -112,8 +112,8 @@ fn ensure_not_root(path: &str) -> Result<(), String> {
 
 /// 启动后台删除：立即返回任务 id，删除在后台执行，
 /// 进度经 delete-progress / delete-done 事件推送，界面全程不被阻塞。
-/// 目录优先走服务器端 `rm -rf`（一次往返，秒级），shell 不可用（受限账号/非 POSIX
-/// 服务器）自动回退并发 SFTP 删除。
+/// 目录优先走服务器端 `rm -rf`（一次往返，秒级；设置页「快速删除」关闭则跳过），
+/// shell 不可用（受限账号/非 POSIX 服务器）自动回退并发 SFTP 删除。
 #[tauri::command]
 pub async fn sftp_rm_start(
     app: AppHandle,
@@ -121,7 +121,11 @@ pub async fn sftp_rm_start(
     sessions: tauri::State<'_, Sessions>,
     sid: u32,
     path: String,
+    // 设置页「快速删除」开关：false 时目录不做 rm -rf 尝试，直接并发 SFTP 删除
+    // Option = 前端可不传（Tauri 对 Option 参数自动可省略），缺省保持快速通道行为
+    use_shell_rm: Option<bool>,
 ) -> Result<RmStarted, String> {
+    let use_shell_rm = use_shell_rm.unwrap_or(true);
     ensure_not_root(&path)?;
     let Some(session) = sessions.0.get(sid) else { return Err("会话不存在".into()) };
     let sftp = ssh::get_sftp(&session).await.map_err(|e| e.to_string())?;
@@ -140,12 +144,12 @@ pub async fn sftp_rm_start(
     });
     deletes.0.insert(rid, state.clone());
 
-    let mode = if is_dir { "shell" } else { "sftp" };
+    let mode = if is_dir && use_shell_rm { "shell" } else { "sftp" };
     let app2 = app.clone();
     let deletes2 = deletes.0.clone();
     let path2 = path.clone();
     tauri::async_runtime::spawn(async move {
-        let result = run_rm_task(&app2, &session, &sftp, rid, &state, path2.clone(), is_dir).await;
+        let result = run_rm_task(&app2, &session, &sftp, rid, &state, path2.clone(), is_dir, use_shell_rm).await;
         let deleted = state.deleted.load(Ordering::Relaxed);
         let (ok, error) = match &result {
             Ok(()) => (true, None),
@@ -205,10 +209,10 @@ pub async fn sftp_rm(
         current: std::sync::Mutex::new(path.clone()),
         last_emit: std::sync::Mutex::new(tokio::time::Instant::now()),
     });
-    run_rm_task(&app, &session, &sftp, 0, &state, path, is_dir).await
+    run_rm_task(&app, &session, &sftp, 0, &state, path, is_dir, true).await
 }
 
-/// 删除任务的公共入口：目录先试 rm -rf 快速通道，失败或文件走并发 SFTP 删除
+/// 删除任务的公共入口：目录先试 rm -rf 快速通道（use_shell_rm 开启时），失败或文件走并发 SFTP 删除
 async fn run_rm_task(
     app: &AppHandle,
     session: &Arc<crate::ssh::SessionHandle>,
@@ -217,6 +221,7 @@ async fn run_rm_task(
     state: &Arc<DeleteState>,
     path: String,
     is_dir: bool,
+    use_shell_rm: bool,
 ) -> Result<(), String> {
     let sem = Arc::new(Semaphore::new(RM_CONCURRENCY));
     if !is_dir {
@@ -229,15 +234,18 @@ async fn run_rm_task(
         "delete-progress",
         RmProgress { rid, deleted: state.deleted.load(Ordering::Relaxed), current: path.clone() },
     );
-    // 快速通道：rm 成功且路径确实消失才算完成；仍在（个别服务器吞错误码）则回退 SFTP
-    if shell_rm_rf(session, &path).await {
-        if sftp.metadata(&path).await.is_err() {
-            crate::logger::log(&format!("后台删除快速通道完成 path={path}"));
-            return Ok(());
+    // 快速通道：rm 成功且路径确实消失才算完成；仍在（个别服务器吞错误码）则回退 SFTP；
+    // 「快速删除」开关关闭时跳过 rm 尝试，静默直接并发 SFTP 删除（终态日志已足够）
+    if use_shell_rm {
+        if shell_rm_rf(session, &path).await {
+            if sftp.metadata(&path).await.is_err() {
+                crate::logger::log(&format!("后台删除快速通道完成 path={path}"));
+                return Ok(());
+            }
+            crate::logger::log(&format!("后台删除快速通道后路径仍存在，回退并发 SFTP path={path}"));
+        } else {
+            crate::logger::log(&format!("后台删除快速通道不可用，回退并发 SFTP path={path}"));
         }
-        crate::logger::log(&format!("后台删除快速通道后路径仍存在，回退并发 SFTP path={path}"));
-    } else {
-        crate::logger::log(&format!("后台删除快速通道不可用，回退并发 SFTP path={path}"));
     }
     rm_tree(app, sftp, state, rid, path, &sem).await
 }

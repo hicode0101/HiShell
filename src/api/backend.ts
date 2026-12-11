@@ -332,9 +332,10 @@ export async function sftpRm(sid: number, path: string): Promise<void> {
   return tauriInvoke<void>('sftp_rm', { sid, path })
 }
 
-/** 启动后台删除：立即返回任务 id，进度经 delete-progress / delete-done 事件推送 */
-export async function sftpRmStart(sid: number, path: string): Promise<RmStarted> {
-  return tauriInvoke<RmStarted>('sftp_rm_start', { sid, path })
+/** 启动后台删除：立即返回任务 id，进度经 delete-progress / delete-done 事件推送。
+ *  useShellRm=false（设置页「快速删除」关闭）时目录跳过 rm -rf，直接并发 SFTP 删除 */
+export async function sftpRmStart(sid: number, path: string, useShellRm = true): Promise<RmStarted> {
+  return tauriInvoke<RmStarted>('sftp_rm_start', { sid, path, useShellRm })
 }
 
 /** 取消后台删除任务（在途请求执行完后停止，已删部分不可恢复） */

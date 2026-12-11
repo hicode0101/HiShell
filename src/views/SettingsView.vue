@@ -83,6 +83,12 @@ const schemeModel = computed({
   },
 })
 
+/** 快速删除开关：持久化并弹出状态提示（右下角 Toast，开启=绿色对勾 / 关闭=蓝色 info） */
+function toggleFastDelete(v: boolean) {
+  settings.patch({ fastDelete: v })
+  toast(v ? t('settings.fastDeleteOn') : t('settings.fastDeleteOff'), v ? 'success' : 'info')
+}
+
 /* ==================== MCP Server ==================== */
 
 const mcp = reactive({
@@ -277,8 +283,17 @@ async function copyText(text: string) {
 
       <template v-else-if="activeNav === 'connection'">
         <div class="sv-title">{{ t('settings.connection') }}</div>
-        <div class="sv-block">
-          <div class="sv-hint">{{ t('settings.connectionHint') }}</div>
+        <!-- 快速删除：说明文字随标签同行展示（样式同下方灰色说明） -->
+        <div class="sv-block mcp-service">
+          <div class="mcp-service-text">
+            <div class="sv-row-label sv-row-inline">
+              {{ t('settings.fastDelete') }}
+              <span class="sv-hint-inline">{{ t('settings.fastDeleteHint') }}</span>
+            </div>
+          </div>
+          <div class="mcp-service-ctl">
+            <FSwitch :model-value="settings.s.fastDelete" @update:model-value="toggleFastDelete" />
+          </div>
         </div>
       </template>
 
@@ -450,6 +465,16 @@ async function copyText(text: string) {
   font-size: 13px;
   font-weight: 600;
   margin-bottom: 10px;
+}
+/* 开关行：标签与灰色说明同行（说明样式对齐 .sv-hint，仅改为行内展示） */
+.sv-row-inline {
+  margin-bottom: 0;
+}
+.sv-hint-inline {
+  color: var(--text-tertiary);
+  font-size: 12.5px;
+  font-weight: 400;
+  margin-left: 10px;
 }
 .sv-grid {
   display: grid;

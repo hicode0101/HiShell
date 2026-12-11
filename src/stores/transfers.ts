@@ -5,6 +5,7 @@ import { sftpRmCancel, sftpRmFetchDone, sftpRmStart, transferCancel, transferEnq
 import type { TransferDirection, TransferItem, TransferStatus } from '../api/types'
 import { formatBytes, formatDuration } from '../utils/format'
 import { t } from '../i18n'
+import { useSettingsStore } from './settings'
 
 function transferTid(frontendId: string): number {
   return Number(frontendId.replace('xfer-', ''))
@@ -105,7 +106,7 @@ export const useTransfersStore = defineStore('transfers', {
     async startRm(sid: number, path: string, name: string) {
       let started: RmStarted
       try {
-        started = await sftpRmStart(sid, path)
+        started = await sftpRmStart(sid, path, useSettingsStore().s.fastDelete)
       } catch (e) {
         this.log(`${name}: ${String(e)}`, 'error', sid)
         throw e

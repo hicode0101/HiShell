@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, reactive, ref, watch } from 'vue'
-import { FButton, FTextBox, FComboBox, FRadioGroup, FDialog, FCheckbox, toast } from '../../ui'
+import { FButton, FTextBox, FComboBox, FRadioGroup, FDialog, FCheckbox, FTabs, toast } from '../../ui'
 import { useProfilesStore } from '../../stores/profiles'
 import { useSessionsStore } from '../../stores/sessions'
 import { defaultProfile, type AuthKind, type ProxyConfig, type SshProfile } from '../../api/types'
@@ -29,6 +29,13 @@ const jumpProfileId = ref('')
 const testing = ref(false)
 const showErr = ref(false)
 
+/** 表单选项卡：常规（连接/认证/MCP）与 高级（代理/终端） */
+const activeTab = ref<string>('general')
+const tabDefs = computed(() => [
+  { key: 'general', label: t('connect.tabGeneral') },
+  { key: 'advanced', label: t('connect.tabAdvanced') },
+])
+
 /** 实时校验：返回 { 字段: 错误文案 }（仅统计当前选择的代理类型相关字段） */
 const errs = computed(() => {
   const e: Record<string, string> = {}
@@ -49,10 +56,24 @@ const errs = computed(() => {
   return e
 })
 
+/** 校验字段 → 所在选项卡：出错时自动切过去，让红框可见 */
+const errTab: Record<string, string> = {
+  host: 'general',
+  port: 'general',
+  proxyHost: 'advanced',
+  proxyPort: 'advanced',
+  proxyCmd: 'advanced',
+  keepalive: 'advanced',
+  timeout: 'advanced',
+}
+
 function validateForm(): boolean {
   showErr.value = true
   if (Object.keys(errs.value).length) {
-    toast(Object.values(errs.value)[0]!, 'error')
+    const first = Object.keys(errs.value)[0]!
+    const target = errTab[first]
+    if (target) activeTab.value = target
+    toast(errs.value[first]!, 'error')
     return false
   }
   return true
@@ -84,6 +105,7 @@ watch(open, (v) => {
   }
   fillFormForEdit()
   showErr.value = false
+  activeTab.value = 'general'
 })
 
 /* 认证：稳定值 + 本地化标签 */
@@ -332,7 +354,9 @@ async function connectNow() {
 
 <template>
   <FDialog v-model:open="open" :title="sessions.connectDialogProfileId ? t('connect.editTitle') : t('connect.newTitle')" :width="640">
-    <div class="cd-section">{{ t('connect.general') }}</div>
+    <FTabs v-model="activeTab" :tabs="tabDefs" class="cd-tabs" />
+
+    <div v-show="activeTab === 'general'">
     <div class="cd-grid">
       <span class="cd-label">{{ t('connect.name') }}</span>
       <FTextBox v-model="form.name" :placeholder="t('connect.namePlaceholder')" />
@@ -396,6 +420,17 @@ async function connectNow() {
       </template>
     </div>
 
+    <div class="cd-section">{{ t('connect.mcpSection') }}</div>
+    <div class="cd-grid">
+      <span class="cd-label">{{ t('connect.mcpAuthLabel') }}</span>
+      <div>
+        <FCheckbox v-model="mcpAuthorizedModel" :label="t('connect.mcpAuthCheckbox')" />
+      </div>
+    </div>
+    <div class="cd-hint cd-mcp-hint">{{ t('connect.mcpHint') }}</div>
+    </div>
+
+    <div v-show="activeTab === 'advanced'">
     <div class="cd-section">{{ t('connect.proxy') }}</div>
     <div class="cd-proxy">
       <FRadioGroup v-model="proxyKind" :options="proxyOptions" />
@@ -448,14 +483,7 @@ async function connectNow() {
       <FTextBox v-model="form.connectTimeout" placeholder="10000（1000–600000 ms）" class="cd-port" :class="{ 'cd-invalid': showErr && errs.timeout }" />
     </div>
 
-    <div class="cd-section">{{ t('connect.mcpSection') }}</div>
-    <div class="cd-grid">
-      <span class="cd-label">{{ t('connect.mcpAuthLabel') }}</span>
-      <div>
-        <FCheckbox v-model="mcpAuthorizedModel" :label="t('connect.mcpAuthCheckbox')" />
-      </div>
     </div>
-    <div class="cd-hint cd-mcp-hint">{{ t('connect.mcpHint') }}</div>
 
     <template #footer>
       <FButton variant="subtle" :disabled="testing" @click="testConnection">{{ testing ? t('common.testing') : t('common.testConnection') }}</FButton>
@@ -468,6 +496,15 @@ async function connectNow() {
 </template>
 
 <style scoped>
+/* 选项卡条：负边距顶满对话框两侧；sticky 抵消 body 顶部内边距，内容滚动时钉在顶部 */
+.cd-tabs {
+  position: sticky;
+  top: -8px;
+  z-index: 1;
+  background: var(--bg-layer);
+  margin: -8px -24px 8px;
+  padding: 0 24px;
+}
 .cd-section {
   font-weight: 600;
   font-size: 13px;

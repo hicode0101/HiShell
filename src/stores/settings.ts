@@ -18,6 +18,8 @@ export interface AppSettings {
   terminalColorScheme: TerminalColorScheme
   /** 实时显示 AI 通过 MCP 执行的操作（主窗口右下角活动面板），默认关闭 */
   mcpShowActivity: boolean
+  /** 快速删除：删除服务端文件夹时优先 exec rm -rf；关闭则仅走并发 SFTP 删除，默认开启 */
+  fastDelete: boolean
 }
 
 export type SftpSide = 'local' | 'remote'
@@ -37,6 +39,7 @@ function defaults(): AppSettings {
     terminalFontSize: 14,
     terminalColorScheme: 'dark',
     mcpShowActivity: false,
+    fastDelete: true,
   }
 }
 
