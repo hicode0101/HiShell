@@ -114,18 +114,57 @@ function rmMenu(e: MouseEvent, it: RmTask) {
     { label: t('transfer.remove'), onClick: () => transfers.clearFinished(props.sid) },
   ])
 }
+
+/** 点击选项卡：切页签；收起状态下顺带展开区域 */
+function switchTab(tab: 'transfer' | 'log') {
+  transfers.activeTab = tab
+  transfers.expanded = true
+}
+
+/* ---------- 区域高度拖拽：拖顶部边框线调整，向上拖变高 ---------- */
+const TQ_MIN_H = 120
+let qStartY = 0
+let qStartH = 0
+const resizingH = ref(false)
+
+function onHeightMove(e: MouseEvent) {
+  // 上限随窗口高度收口，给上方文件栏和下方状态栏留出最小空间
+  const maxH = Math.max(TQ_MIN_H, window.innerHeight - 160)
+  transfers.queueHeight = Math.min(Math.max(TQ_MIN_H, qStartH + (qStartY - e.clientY)), maxH)
+}
+
+function stopHeightResize() {
+  resizingH.value = false
+  document.removeEventListener('mousemove', onHeightMove)
+  document.removeEventListener('mouseup', stopHeightResize)
+}
+
+function startHeightResize(e: MouseEvent) {
+  qStartY = e.clientY
+  qStartH = transfers.queueHeight
+  resizingH.value = true
+  document.addEventListener('mousemove', onHeightMove)
+  document.addEventListener('mouseup', stopHeightResize)
+  e.preventDefault()
+}
 </script>
 
 <template>
-  <div class="transfer-queue">
+  <div
+    class="transfer-queue"
+    :class="{ collapsed: !transfers.expanded, resizing: resizingH }"
+    :style="transfers.expanded ? { height: `${transfers.queueHeight}px` } : undefined"
+  >
+    <!-- 顶部边框拖拽把手：调整区域高度 -->
+    <i class="tq-vresize" @mousedown="startHeightResize" />
     <div class="tq-tabs">
-      <button class="tq-tab" :class="{ on: transfers.activeTab === 'transfer' }" @click="transfers.activeTab = 'transfer'">
+      <button class="tq-tab" :class="{ on: transfers.activeTab === 'transfer' }" @click="switchTab('transfer')">
         {{ t('transfer.tabTransfer') }}<span v-if="sessionRunningCount" class="tq-badge">{{ sessionRunningCount }}</span>
       </button>
-      <button class="tq-tab" :class="{ on: transfers.activeTab === 'log' }" @click="transfers.activeTab = 'log'">{{ t('transfer.tabLog') }}</button>
+      <button class="tq-tab" :class="{ on: transfers.activeTab === 'log' }" @click="switchTab('log')">{{ t('transfer.tabLog') }}</button>
       <div class="tq-spacer" />
       <button v-if="transfers.activeTab === 'transfer'" class="tq-action" :title="t('transfer.clearFinished')" @click="transfers.clearFinished(props.sid)">{{ t('transfer.clearFinished') }}</button>
-      <button class="tq-action" :title="transfers.expanded ? '收起' : '展开'" @click="transfers.expanded = !transfers.expanded">
+      <button class="tq-action" :title="transfers.expanded ? t('transfer.collapse') : t('transfer.expand')" @click="transfers.expanded = !transfers.expanded">
         {{ transfers.expanded ? t('transfer.collapse') : t('transfer.expand') }}
       </button>
     </div>
@@ -227,12 +266,35 @@ function rmMenu(e: MouseEvent, it: RmTask) {
 
 <style scoped>
 .transfer-queue {
+  position: relative;
   border-top: 1px solid var(--stroke-divider);
   background: var(--bg-card);
   display: flex;
   flex-direction: column;
   flex: none;
   height: 210px;
+}
+/* 收起：整块区域缩到只剩标签行，文件栏拿回下方空间（收起时无内联高度，以本条为准） */
+.transfer-queue.collapsed {
+  height: auto;
+}
+/* 顶部边框拖拽把手：盖住边框线，悬停/拖拽中显示可调提示 */
+.tq-vresize {
+  position: absolute;
+  top: -3px;
+  left: 0;
+  right: 0;
+  height: 6px;
+  cursor: row-resize;
+  z-index: 3;
+}
+.tq-vresize:hover,
+.transfer-queue.resizing .tq-vresize {
+  background: var(--accent);
+  opacity: 0.35;
+}
+.transfer-queue.resizing {
+  user-select: none;
 }
 .tq-tabs {
   display: flex;

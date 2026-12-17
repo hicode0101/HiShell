@@ -50,6 +50,8 @@ export const useTransfersStore = defineStore('transfers', {
     /** sid 标记日志归属的会话；组件按当前 tab 的 sid 过滤展示 */
     logs: [] as { time: string; text: string; kind: 'info' | 'error' | 'success'; sid?: number }[],
     expanded: true,
+    /** 传输列表区域高度（px），拖顶部边框线调整；收起时不占用 */
+    queueHeight: 210,
     activeTab: 'transfer' as 'transfer' | 'log',
   }),
   getters: {
